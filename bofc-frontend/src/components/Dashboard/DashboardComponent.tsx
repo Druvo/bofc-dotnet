@@ -16,12 +16,16 @@ import FinanceStatTile from "./widgets/FinanceStatTile";
 import TotalCollectionsTile from "./widgets/TotalCollectionsTile";
 import ThisMonthCollectionsTile from "./widgets/ThisMonthCollectionsTile";
 import PendingDuesCountTile from "./widgets/PendingDuesCountTile";
+import MiniGameWidget from "./miniGame/MiniGameWidget";
 
 const Dashboard: React.FC = () => {
   const { data: accountSummaryData } = useGetAccountSummaryQuery();
 
   return (
     <div>
+      {/* Keepy-Uppy mini game + club leaderboard */}
+      <MiniGameWidget />
+
       {/* Finance Overview - balance card leads, KPI tiles alongside */}
       <div className="mb-6">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:gap-6">

@@ -1,0 +1,497 @@
+// Keepy-Uppy: tap the ball to keep it off the ground. Pure game state + canvas drawing, no
+// React - the widget owns the animation loop and feeds pointer taps in.
+//
+// Scoring: +1 per touch. A touch near the middle of the ball is "perfect" and builds a combo;
+// each perfect touch adds the combo (capped) on top. Stars that drift in add +5 when the ball
+// passes through them. Gravity rises with every touch, and wind starts blowing after 20.
+
+export type Phase = "idle" | "playing" | "over";
+
+interface Ball {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  rot: number;
+}
+
+interface Star {
+  x: number;
+  y: number;
+  r: number;
+  ttl: number;
+  age: number;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  max: number;
+  color: string;
+  size: number;
+}
+
+interface FloatText {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+}
+
+export interface RunResult {
+  score: number;
+  touches: number;
+  bestCombo: number;
+}
+
+const COMBO_CAP = 10;
+const STAR_POINTS = 5;
+const WIND_FROM_TOUCH = 20;
+const STARS_FROM_TOUCH = 5;
+const KICK_COOLDOWN = 0.12;
+
+export class KeepyUppyGame {
+  phase: Phase = "idle";
+  score = 0;
+  touches = 0;
+  combo = 0;
+  bestCombo = 0;
+
+  private w = 600;
+  private h = 300;
+  private ball: Ball = { x: 300, y: 150, vx: 0, vy: 0, r: 22, rot: 0 };
+  private stars: Star[] = [];
+  private particles: Particle[] = [];
+  private texts: FloatText[] = [];
+  private wind = 0;
+  private windTimer = 0;
+  private starTimer = 3;
+  private cooldown = 0;
+  private time = 0;
+  private shake = 0;
+  private overAt = 0;
+
+  constructor(private onGameOver: (result: RunResult) => void) {}
+
+  resize(w: number, h: number) {
+    const sx = w / this.w;
+    this.w = w;
+    this.h = h;
+    this.ball.r = Math.max(16, Math.min(28, h * 0.075));
+    this.ball.x = Math.min(Math.max(this.ball.x * sx, this.ball.r), w - this.ball.r);
+    if (this.phase !== "playing") this.restBall();
+  }
+
+  private get floor() {
+    return this.h - 22;
+  }
+
+  private get gravity() {
+    return this.h * (3.6 + Math.min(this.touches, 60) * 0.045);
+  }
+
+  private restBall() {
+    this.ball.y = this.floor - this.ball.r;
+    this.ball.vy = 0;
+    this.ball.vx = 0;
+  }
+
+  /** Back to the start screen, ball resting mid-pitch. */
+  reset() {
+    this.phase = "idle";
+    this.score = 0;
+    this.touches = 0;
+    this.combo = 0;
+    this.bestCombo = 0;
+    this.stars = [];
+    this.wind = 0;
+    this.windTimer = 0;
+    this.starTimer = 3;
+    this.ball.x = this.w / 2;
+    this.ball.rot = 0;
+    this.restBall();
+  }
+
+  /** A tap at (x, y) in CSS pixels. Returns true if it touched the ball. */
+  tap(x: number, y: number): boolean {
+    if (this.phase === "over") {
+      // Ignore the taps that were already on their way when the ball landed.
+      if (this.time - this.overAt > 0.7) this.reset();
+      return false;
+    }
+    const b = this.ball;
+    const reach = b.r * 1.6;
+    if (Math.hypot(x - b.x, y - b.y) > reach || this.cooldown > 0) return false;
+
+    if (this.phase === "idle") this.phase = "playing";
+
+    // Where on the ball you hit decides the sideways push: tap left of centre, ball goes right.
+    const offset = Math.max(-1.5, Math.min(1.5, (x - b.x) / b.r));
+    const perfect = Math.abs(offset) < 0.35;
+
+    b.vy = -Math.sqrt(2 * this.gravity * this.h * (0.5 + Math.random() * 0.12));
+    b.vx = b.vx * 0.25 - offset * this.h * 1.3 + (Math.random() - 0.5) * this.h * 0.15;
+    this.cooldown = KICK_COOLDOWN;
+
+    this.touches += 1;
+    let points = 1;
+    if (perfect) {
+      this.combo += 1;
+      this.bestCombo = Math.max(this.bestCombo, this.combo);
+      if (this.combo >= 2) points += Math.min(this.combo, COMBO_CAP);
+      this.addText(b.x, b.y - b.r - 8, this.combo >= 2 ? `PERFECT x${this.combo}` : "PERFECT", "#facc15");
+    } else {
+      this.combo = 0;
+    }
+    this.score += points;
+    if (points > 1) this.addText(b.x + 30, b.y - b.r - 26, `+${points}`, "#ffffff");
+
+    this.burst(b.x, b.y + b.r * 0.6, perfect ? "#facc15" : "#ffffff", perfect ? 16 : 8);
+    if (this.touches % 10 === 0) this.addText(this.w / 2, this.h * 0.32, `${this.touches} TOUCHES!`, "#86efac");
+    return true;
+  }
+
+  update(dt: number) {
+    dt = Math.min(dt, 1 / 30);
+    this.time += dt;
+    this.cooldown = Math.max(0, this.cooldown - dt);
+    this.shake = Math.max(0, this.shake - dt * 30);
+    const b = this.ball;
+
+    if (this.phase === "playing") {
+      b.vy += this.gravity * dt;
+      if (this.touches >= WIND_FROM_TOUCH) {
+        this.windTimer -= dt;
+        if (this.windTimer <= 0) {
+          this.windTimer = 3 + Math.random() * 3;
+          this.wind = (Math.random() - 0.5) * this.h * 1.2;
+        }
+        b.vx += this.wind * dt;
+      }
+      b.vx *= 1 - 0.25 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.rot += (b.vx / b.r) * dt;
+
+      if (b.x - b.r < 0) {
+        b.x = b.r;
+        b.vx = Math.abs(b.vx) * 0.8;
+      } else if (b.x + b.r > this.w) {
+        b.x = this.w - b.r;
+        b.vx = -Math.abs(b.vx) * 0.8;
+      }
+      if (b.y - b.r < 0) {
+        b.y = b.r;
+        b.vy = Math.abs(b.vy) * 0.5;
+      }
+
+      this.updateStars(dt);
+
+      if (b.y + b.r >= this.floor) {
+        b.y = this.floor - b.r;
+        b.vy = -b.vy * 0.35;
+        this.phase = "over";
+        this.overAt = this.time;
+        this.shake = 8;
+        this.burst(b.x, this.floor, "#a3e635", 18);
+        this.stars = [];
+        this.onGameOver({ score: this.score, touches: this.touches, bestCombo: this.bestCombo });
+      }
+    } else {
+      // Settle after a drop; on the start screen do a little idle bob.
+      if (this.phase === "over") {
+        b.vy += this.gravity * dt;
+        b.y += b.vy * dt;
+        b.vx *= 1 - 2 * dt;
+        b.x += b.vx * dt;
+        b.rot += (b.vx / b.r) * dt;
+        if (b.y + b.r >= this.floor) {
+          b.y = this.floor - b.r;
+          b.vy = Math.abs(b.vy) > 40 ? -b.vy * 0.4 : 0;
+        }
+      } else {
+        b.y = this.floor - b.r - Math.abs(Math.sin(this.time * 3)) * this.h * 0.08;
+      }
+    }
+
+    for (const p of this.particles) {
+      p.life -= dt;
+      p.vy += this.h * 1.5 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+    for (const t of this.texts) {
+      t.life -= dt;
+      t.y -= 40 * dt;
+    }
+    this.texts = this.texts.filter((t) => t.life > 0);
+  }
+
+  private updateStars(dt: number) {
+    if (this.touches >= STARS_FROM_TOUCH) {
+      this.starTimer -= dt;
+      if (this.starTimer <= 0 && this.stars.length === 0) {
+        this.starTimer = 5 + Math.random() * 4;
+        const r = this.ball.r * 0.7;
+        this.stars.push({
+          x: r * 2 + Math.random() * (this.w - r * 4),
+          y: this.h * 0.12 + Math.random() * this.h * 0.4,
+          r,
+          ttl: 6,
+          age: 0,
+        });
+      }
+    }
+    const b = this.ball;
+    for (const s of this.stars) {
+      s.age += dt;
+      if (Math.hypot(s.x - b.x, s.y - b.y) < s.r + b.r) {
+        s.age = s.ttl;
+        this.score += STAR_POINTS;
+        this.addText(s.x, s.y - 14, `+${STAR_POINTS} STAR`, "#fde047");
+        this.burst(s.x, s.y, "#fde047", 20);
+      }
+    }
+    this.stars = this.stars.filter((s) => s.age < s.ttl);
+  }
+
+  private addText(x: number, y: number, text: string, color: string) {
+    // Keep labels on the pitch when the ball is hugging a touchline.
+    const margin = Math.min(70, this.w / 2);
+    this.texts.push({ x: Math.max(margin, Math.min(this.w - margin, x)), y: Math.max(20, y), text, color, life: 1 });
+  }
+
+  private burst(x: number, y: number, color: string, n: number) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 60 + Math.random() * 180;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 80,
+        life: 0.5 + Math.random() * 0.4,
+        max: 0.9,
+        color,
+        size: 2 + Math.random() * 3,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- drawing
+
+  draw(ctx: CanvasRenderingContext2D, best: number) {
+    ctx.save();
+    if (this.shake > 0) ctx.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
+
+    this.drawPitch(ctx);
+    for (const s of this.stars) this.drawStar(ctx, s);
+    this.drawShadow(ctx);
+    this.drawBall(ctx);
+
+    for (const p of this.particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.textAlign = "center";
+    for (const t of this.texts) {
+      ctx.globalAlpha = Math.max(0, t.life);
+      ctx.font = "800 16px Outfit, system-ui, sans-serif";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(0,0,0,0.45)";
+      ctx.strokeText(t.text, t.x, t.y);
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.text, t.x, t.y);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    this.drawHud(ctx, best);
+    if (this.phase === "idle") this.drawOverlay(ctx, "Keepy-Uppy", "Tap the ball to kick it up. Don't let it drop!", "Hit dead centre for PERFECT combos");
+    if (this.phase === "over")
+      this.drawOverlay(
+        ctx,
+        `${this.score} pts`,
+        `${this.touches} touches · best combo x${this.bestCombo}`,
+        "Tap anywhere to play again"
+      );
+  }
+
+  private drawPitch(ctx: CanvasRenderingContext2D) {
+    const { w, h } = this;
+    const stripes = 8;
+    for (let i = 0; i < stripes; i++) {
+      ctx.fillStyle = i % 2 === 0 ? "#2f6b45" : "#357a4e";
+      ctx.fillRect((i * w) / stripes, 0, w / stripes + 1, h);
+    }
+    // Vignette towards the top so the HUD reads.
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, "rgba(0,0,0,0.28)");
+    g.addColorStop(0.5, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(w / 2, this.floor, h * 0.38, Math.PI, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(w / 2, 0);
+    ctx.lineTo(w / 2, this.floor);
+    ctx.stroke();
+
+    ctx.fillStyle = "#1f4d31";
+    ctx.fillRect(0, this.floor, w, h - this.floor);
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.fillRect(0, this.floor, w, 3);
+
+    if (this.phase === "playing" && this.touches >= WIND_FROM_TOUCH && Math.abs(this.wind) > h * 0.05) {
+      const dir = Math.sign(this.wind);
+      const strength = Math.min(1, Math.abs(this.wind) / (h * 0.6));
+      ctx.save();
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = "#e0f2fe";
+      ctx.font = "600 12px Outfit, system-ui, sans-serif";
+      ctx.textAlign = "right";
+      const label = `WIND ${dir > 0 ? "→".repeat(1 + Math.round(strength * 2)) : "←".repeat(1 + Math.round(strength * 2))}`;
+      ctx.fillText(label, w - 12, h - 6);
+      ctx.restore();
+    }
+  }
+
+  private drawShadow(ctx: CanvasRenderingContext2D) {
+    const b = this.ball;
+    const height = Math.max(0, this.floor - (b.y + b.r));
+    const k = Math.max(0.25, 1 - height / this.h);
+    ctx.fillStyle = `rgba(0,0,0,${0.3 * k})`;
+    ctx.beginPath();
+    ctx.ellipse(b.x, this.floor + 2, b.r * k, b.r * 0.25 * k, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawBall(ctx: CanvasRenderingContext2D) {
+    const { x, y, r, rot } = this.ball;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.clip();
+
+    ctx.rotate(rot);
+    ctx.fillStyle = "#111827";
+    const pent = (cx: number, cy: number, size: number, turn: number) => {
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const a = turn + (i * 2 * Math.PI) / 5 - Math.PI / 2;
+        const px = cx + Math.cos(a) * size;
+        const py = cy + Math.sin(a) * size;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    };
+    pent(0, 0, r * 0.36, 0);
+    for (let i = 0; i < 5; i++) {
+      const a = (i * 2 * Math.PI) / 5 - Math.PI / 2;
+      pent(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95, r * 0.32, Math.PI / 5 + a);
+    }
+    ctx.strokeStyle = "#9ca3af";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 5; i++) {
+      const a = (i * 2 * Math.PI) / 5 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r * 0.36, Math.sin(a) * r * 0.36);
+      ctx.lineTo(Math.cos(a) * r * 0.65, Math.sin(a) * r * 0.65);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Fixed light from top-left, independent of spin.
+    ctx.save();
+    const g = ctx.createRadialGradient(x - r * 0.4, y - r * 0.4, r * 0.1, x, y, r);
+    g.addColorStop(0, "rgba(255,255,255,0.35)");
+    g.addColorStop(1, "rgba(0,0,0,0.25)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawStar(ctx: CanvasRenderingContext2D, s: Star) {
+    const fade = s.ttl - s.age < 1 ? (s.ttl - s.age) * (Math.sin(this.time * 20) > 0 ? 1 : 0.3) : 1;
+    const pulse = 1 + Math.sin(this.time * 6) * 0.08;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, fade);
+    ctx.translate(s.x, s.y);
+    ctx.rotate(this.time);
+    ctx.shadowColor = "#fde047";
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = "#facc15";
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rad = (i % 2 === 0 ? s.r : s.r * 0.45) * pulse;
+      const a = (i * Math.PI) / 5 - Math.PI / 2;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawHud(ctx: CanvasRenderingContext2D, best: number) {
+    if (this.phase === "idle") return;
+    ctx.save();
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 30px Outfit, system-ui, sans-serif";
+    ctx.fillText(String(this.score), 14, 38);
+    ctx.font = "500 12px Outfit, system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.8)";
+    ctx.fillText(`${this.touches} touches`, 14, 56);
+    if (this.combo >= 2) {
+      ctx.fillStyle = "#facc15";
+      ctx.font = "700 12px Outfit, system-ui, sans-serif";
+      ctx.fillText(`COMBO x${this.combo}`, 14, 72);
+    }
+    ctx.textAlign = "right";
+    ctx.fillStyle = "rgba(255,255,255,0.8)";
+    ctx.font = "600 12px Outfit, system-ui, sans-serif";
+    ctx.fillText(`BEST ${Math.max(best, this.score)}`, this.w - 14, 24);
+    ctx.restore();
+  }
+
+  private drawOverlay(ctx: CanvasRenderingContext2D, title: string, line1: string, line2: string) {
+    const { w, h } = this;
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 30, 18, 0.55)";
+    ctx.fillRect(0, 0, w, h * 0.5);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 28px Outfit, system-ui, sans-serif";
+    ctx.fillText(title, w / 2, h * 0.17);
+    ctx.font = "500 14px Outfit, system-ui, sans-serif";
+    ctx.fillStyle = "rgba(255,255,255,0.9)";
+    ctx.fillText(line1, w / 2, h * 0.27);
+    ctx.fillStyle = "#facc15";
+    ctx.font = "600 13px Outfit, system-ui, sans-serif";
+    ctx.fillText(line2, w / 2, h * 0.36);
+    ctx.restore();
+  }
+}

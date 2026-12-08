@@ -20,6 +20,7 @@ using BofcBackend.Api.Features.EmailTemplates;
 using BofcBackend.Api.Features.Fixtures;
 using BofcBackend.Api.Features.LogicNodes;
 using BofcBackend.Api.Features.Matches;
+using BofcBackend.Api.Features.MiniGame;
 using BofcBackend.Api.Features.Notifications;
 using BofcBackend.Api.Features.PaymentAccounts;
 using BofcBackend.Api.Features.Players;
@@ -140,6 +141,7 @@ builder.Services.AddScoped<AcVoucherService>();
 builder.Services.AddScoped<AcBillPaymentService>();
 builder.Services.AddScoped<AcCollectionService>();
 builder.Services.AddScoped<PaymentWaiverService>();
+builder.Services.AddScoped<GameScoreService>();
 builder.Services.AddScoped<AccountReportService>();
 builder.Services.AddScoped<IPaymentAccountService, PaymentAccountService>();
 

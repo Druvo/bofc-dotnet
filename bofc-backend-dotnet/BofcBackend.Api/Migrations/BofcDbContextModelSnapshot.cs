@@ -714,6 +714,10 @@ namespace BofcBackend.Api.Migrations
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
 
+                    b.Property<bool>("Approved")
+                        .HasColumnType("bit")
+                        .HasColumnName("approved");
+
                     b.Property<int>("BestCombo")
                         .HasColumnType("int")
                         .HasColumnName("best_combo");

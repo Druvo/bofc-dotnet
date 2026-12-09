@@ -123,23 +123,21 @@ export class KeepyUppyGame {
   private acc = 0;
 
   private rng: () => number = Math.random;
-  private session: { id: string; seed: number } | null = null;
   private runSession: { id: string; seed: number } | null = null;
   private tick = 0;
   private startY = 0;
   private taps: TapRecord[] = [];
   private untrustedTaps = 0;
 
-  constructor(private onGameOver: (result: RunResult) => void) {}
-
-  /** The server session the next run is played under. A run that starts without one is not ranked. */
-  setSession(session: { id: string; seed: number } | null) {
-    this.session = session;
-  }
-
-  get hasSession() {
-    return this.session !== null;
-  }
+  /**
+   * @param takeSession called when a run starts: hands over the server session the run is played
+   * under, or null (then the run is not ranked). The widget keeps the session, so nothing outside
+   * needs a handle on this object - see GameCanvas, which keeps it out of reach of page scripts.
+   */
+  constructor(
+    private onGameOver: (result: RunResult) => void,
+    private takeSession: () => { id: string; seed: number } | null
+  ) {}
 
   resize(w: number, h: number) {
     this.viewW = w;
@@ -202,8 +200,7 @@ export class KeepyUppyGame {
       if (!this.reaches(x, y)) return false;
       // The run starts on the first touch: from here every tap is logged for the replay.
       this.phase = "playing";
-      this.runSession = this.session;
-      this.session = null;
+      this.runSession = this.takeSession();
       this.rng = this.runSession ? seededRng(this.runSession.seed) : Math.random;
       this.startY = b.y;
       this.tick = 0;

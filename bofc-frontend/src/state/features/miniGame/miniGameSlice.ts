@@ -3,7 +3,7 @@ import { BasicResType } from "../../responesTypes";
 import type { RunReplay } from "../../../components/Dashboard/miniGame/keepyUppyEngine";
 
 const apiWithTags = apiSlice.enhanceEndpoints({
-  addTagTypes: ["miniGameLeaderboard"],
+  addTagTypes: ["miniGameLeaderboard", "miniGameReviews"],
 });
 
 export type LeaderboardPeriod = "all" | "month";
@@ -21,8 +21,20 @@ export interface GameLeaderboardEntry {
 export interface GameLeaderboard {
   period: LeaderboardPeriod;
   entries: GameLeaderboardEntry[];
-  me: { bestScore: number; gamesPlayed: number; rank?: number | null };
+  me: { bestScore: number; gamesPlayed: number; rank?: number | null; pendingReviews: number };
   totalPlayers: number;
+}
+
+/** A high-score run waiting for an admin to approve or reject it. */
+export interface GamePendingReview {
+  id: number;
+  playerId: number;
+  playerName: string;
+  profilePhoto?: string | null;
+  score: number;
+  touches: number;
+  bestCombo: number;
+  playedAt: string;
 }
 
 export interface GameSession {
@@ -33,6 +45,8 @@ export interface GameSession {
 export interface SubmitGameScoreResult {
   score: number;
   isPersonalBest: boolean;
+  /** The score is high enough to wait for an admin before it counts on the leaderboard. */
+  pendingReview: boolean;
   allTimeRank: number;
 }
 
@@ -67,7 +81,25 @@ export const miniGameApi = apiWithTags.injectEndpoints({
         method: "POST",
         body,
       }),
-      invalidatesTags: ["miniGameLeaderboard"],
+      invalidatesTags: ["miniGameLeaderboard", "miniGameReviews"],
+    }),
+
+    /** Admin only: high-score runs waiting for review. */
+    getPendingGameReviews: builder.query<BasicResType & { content: GamePendingReview[] }, void>({
+      query: () => ({ url: `/mini-game/reviews`, method: "GET" }),
+      providesTags: ["miniGameReviews"],
+    }),
+
+    /** Admin only: let a waiting run onto the leaderboard. */
+    approveGameReview: builder.mutation<BasicResType, { id: number }>({
+      query: ({ id }) => ({ url: `/mini-game/reviews/${id}/approve`, method: "POST" }),
+      invalidatesTags: ["miniGameLeaderboard", "miniGameReviews"],
+    }),
+
+    /** Admin only: throw a waiting run away. */
+    rejectGameReview: builder.mutation<BasicResType, { id: number }>({
+      query: ({ id }) => ({ url: `/mini-game/reviews/${id}`, method: "DELETE" }),
+      invalidatesTags: ["miniGameLeaderboard", "miniGameReviews"],
     }),
 
     /** Admin only: remove every run of one player from the leaderboard. */
@@ -86,6 +118,9 @@ export const {
   useStartGameSessionMutation,
   useSubmitGameScoreMutation,
   useDeletePlayerGameScoresMutation,
+  useGetPendingGameReviewsQuery,
+  useApproveGameReviewMutation,
+  useRejectGameReviewMutation,
 } = miniGameApi;
 
 export default miniGameApi;

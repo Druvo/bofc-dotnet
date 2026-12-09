@@ -755,6 +755,40 @@ namespace BofcBackend.Api.Migrations
                     b.ToTable("game_scores", (string)null);
                 });
 
+            modelBuilder.Entity("BofcBackend.Api.Domain.Entities.GameSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uniqueidentifier")
+                        .HasColumnName("id");
+
+                    b.Property<DateTime?>("ClosedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("closed_at");
+
+                    b.Property<DateTime>("IssuedAt")
+                        .HasColumnType("datetime2")
+                        .HasColumnName("issued_at");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)")
+                        .HasColumnName("outcome");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("player_id");
+
+                    b.Property<int>("Seed")
+                        .HasColumnType("int")
+                        .HasColumnName("seed");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId", "IssuedAt");
+
+                    b.ToTable("game_sessions", (string)null);
+                });
+
             modelBuilder.Entity("BofcBackend.Api.Domain.Entities.GroupStanding", b =>
                 {
                     b.Property<long>("Id")
@@ -3160,6 +3194,17 @@ namespace BofcBackend.Api.Migrations
                 });
 
             modelBuilder.Entity("BofcBackend.Api.Domain.Entities.GameScore", b =>
+                {
+                    b.HasOne("BofcBackend.Api.Domain.Entities.Player", "Player")
+                        .WithMany()
+                        .HasForeignKey("PlayerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Player");
+                });
+
+            modelBuilder.Entity("BofcBackend.Api.Domain.Entities.GameSession", b =>
                 {
                     b.HasOne("BofcBackend.Api.Domain.Entities.Player", "Player")
                         .WithMany()

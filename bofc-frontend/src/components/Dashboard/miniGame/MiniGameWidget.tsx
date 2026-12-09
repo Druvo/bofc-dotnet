@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSelector } from "react-redux";
-import { TrophyOutlined, DownOutlined, UpOutlined, FireOutlined } from "@ant-design/icons";
-import { selectUserId } from "../../../state/slices/loginInfoSlice";
+import { Popconfirm } from "antd";
+import { TrophyOutlined, DownOutlined, UpOutlined, FireOutlined, DeleteOutlined } from "@ant-design/icons";
+import { selectUserId, selectUserRoles } from "../../../state/slices/loginInfoSlice";
 import {
+  GameSession,
   LeaderboardPeriod,
   SubmitGameScoreResult,
+  useDeletePlayerGameScoresMutation,
   useGetGameLeaderboardQuery,
+  useStartGameSessionMutation,
   useSubmitGameScoreMutation,
 } from "../../../state/features/miniGame/miniGameSlice";
 import { toAbsolutePlayerPhotoUrl } from "../../../utils/playerPhotoUtils";
@@ -16,7 +20,11 @@ const COLLAPSED_KEY = "bofc.miniGame.collapsed";
 const MEDALS = ["#facc15", "#cbd5e1", "#d97706"];
 
 /** Canvas + animation loop for one KeepyUppyGame. Reports each finished run. */
-const GameCanvas: React.FC<{ best: number; onRunEnd: (r: RunResult) => void }> = ({ best, onRunEnd }) => {
+const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd: (r: RunResult) => void }> = ({
+  best,
+  session,
+  onRunEnd,
+}) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bestRef = useRef(best);
@@ -67,9 +75,15 @@ const GameCanvas: React.FC<{ best: number; onRunEnd: (r: RunResult) => void }> =
     };
   }, []);
 
+  // The next run is played under this session; the game takes it when the run starts.
+  useEffect(() => {
+    gameRef.current?.setSession(session ? { id: session.sessionId, seed: session.seed } : null);
+  }, [session]);
+
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    gameRef.current?.tap(e.clientX - rect.left, e.clientY - rect.top);
+    // isTrusted is false for events a script dispatched; the server refuses runs that have any.
+    gameRef.current?.tap(e.clientX - rect.left, e.clientY - rect.top, e.nativeEvent.isTrusted);
     e.preventDefault();
   };
 
@@ -89,6 +103,9 @@ const GameCanvas: React.FC<{ best: number; onRunEnd: (r: RunResult) => void }> =
 const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ lastResult }) => {
   const [period, setPeriod] = useState<LeaderboardPeriod>("all");
   const myId = Number(useSelector(selectUserId));
+  const roles: string[] = useSelector(selectUserRoles) ?? [];
+  const isAdmin = roles.includes("ADMIN") || roles.includes("SUPERADMIN");
+  const [deleteScores] = useDeletePlayerGameScoresMutation();
   const { data, isLoading, isError } = useGetGameLeaderboardQuery({ period });
   const board = data?.content;
 
@@ -188,6 +205,24 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
                     <span className="block text-sm font-bold text-gray-800 dark:text-white/90">{e.bestScore}</span>
                     <span className="block text-[10px] leading-none text-gray-400">{e.bestTouches} touches</span>
                   </span>
+                  {isAdmin && (
+                    <Popconfirm
+                      title={`Remove all of ${e.playerName}'s scores?`}
+                      description="Every run they played is deleted. This cannot be undone."
+                      okText="Remove"
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => deleteScores({ playerId: e.playerId })}
+                    >
+                      <button
+                        type="button"
+                        className="shrink-0 rounded p-1 text-gray-400 hover:bg-error-50 hover:text-error-500 dark:hover:bg-error-500/15"
+                        aria-label={`Remove ${e.playerName}'s scores`}
+                        title="Remove this player's scores (admin)"
+                      >
+                        <DeleteOutlined />
+                      </button>
+                    </Popconfirm>
+                  )}
                 </li>
               );
             })}
@@ -217,15 +252,45 @@ const MiniGameWidget: React.FC = () => {
     });
   };
 
+  const [startSession] = useStartGameSessionMutation();
+  const [session, setSession] = useState<GameSession | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const requestSession = useCallback(() => {
+    setSession(null);
+    startSession()
+      .unwrap()
+      .then((res) => setSession(res.content))
+      .catch((err) => {
+        setSession(null);
+        setNotice(err?.data?.message ?? "Couldn't reach the server: your next run won't be ranked.");
+      });
+  }, [startSession]);
+
+  // Each ranked run needs a fresh one-use session from the server.
+  useEffect(() => {
+    if (!collapsed) requestSession();
+  }, [collapsed, requestSession]);
+
   const onRunEnd = useCallback(
     (r: RunResult) => {
+      requestSession();
       if (r.touches === 0) return;
-      submitScore({ score: r.score, touches: r.touches, bestCombo: r.bestCombo })
+      if (!r.replay) {
+        setLastResult(null);
+        setNotice("That run wasn't ranked: it started before the server was ready.");
+        return;
+      }
+      setNotice(null);
+      submitScore({ score: r.score, touches: r.touches, bestCombo: r.bestCombo, ...r.replay })
         .unwrap()
         .then((res) => setLastResult(res.content))
-        .catch(() => setLastResult(null));
+        .catch((err) => {
+          setLastResult(null);
+          setNotice(err?.data?.message ?? "Couldn't save that run.");
+        });
     },
-    [submitScore]
+    [submitScore, requestSession]
   );
 
   return (
@@ -253,7 +318,12 @@ const MiniGameWidget: React.FC = () => {
       {!collapsed && (
         <div className="grid grid-cols-1 gap-4 px-4 pb-4 lg:grid-cols-12">
           <div className="min-w-0 lg:col-span-8">
-            <GameCanvas best={best} onRunEnd={onRunEnd} />
+            <GameCanvas best={best} session={session} onRunEnd={onRunEnd} />
+            {notice && (
+              <p className="mt-2 rounded-lg bg-error-50 px-3 py-2 text-theme-xs text-error-700 dark:bg-error-500/15 dark:text-error-400">
+                {notice}
+              </p>
+            )}
             <p className="mt-2 text-theme-xs text-gray-400">
               Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
               builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches.

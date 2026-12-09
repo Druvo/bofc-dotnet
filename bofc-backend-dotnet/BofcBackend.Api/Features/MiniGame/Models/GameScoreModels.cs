@@ -2,8 +2,27 @@ using System.ComponentModel.DataAnnotations;
 
 namespace BofcBackend.Api.Features.MiniGame.Models;
 
+public class StartGameSessionResponse
+{
+    public Guid SessionId { get; set; }
+    /// <summary>Seeds the game's random choices; the server replays the run with it.</summary>
+    public int Seed { get; set; }
+}
+
+public class GameTapDto
+{
+    /// <summary>Fixed-step tick (1/120 s) since the first touch.</summary>
+    public long T { get; set; }
+    public double X { get; set; }
+    public double Y { get; set; }
+}
+
+/// <summary>A finished run: the claimed result plus the tap log the server replays to check it.</summary>
 public class SubmitGameScoreRequest
 {
+    [Required]
+    public Guid? SessionId { get; set; }
+
     [Required, Range(0, 100_000)]
     public int? Score { get; set; }
 
@@ -12,6 +31,21 @@ public class SubmitGameScoreRequest
 
     [Range(0, 20_000)]
     public int? BestCombo { get; set; }
+
+    [Required, Range(1, 10_000)]
+    public int? Width { get; set; }
+
+    [Required, Range(1, 10_000)]
+    public int? Height { get; set; }
+
+    [Required]
+    public double? StartY { get; set; }
+
+    [Required, MaxLength(GameRunVerifier.MaxTaps)]
+    public List<GameTapDto>? Taps { get; set; }
+
+    [Range(0, int.MaxValue)]
+    public int UntrustedTaps { get; set; }
 }
 
 public class GameLeaderboardEntry

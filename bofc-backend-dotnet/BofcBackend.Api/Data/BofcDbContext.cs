@@ -67,6 +67,7 @@ public class BofcDbContext(DbContextOptions<BofcDbContext> options, ICurrentUser
     public DbSet<EmailTemplate> EmailTemplates => Set<EmailTemplate>();
     public DbSet<PaymentWaiver> PaymentWaivers => Set<PaymentWaiver>();
     public DbSet<GameScore> GameScores => Set<GameScore>();
+    public DbSet<GameSession> GameSessions => Set<GameSession>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

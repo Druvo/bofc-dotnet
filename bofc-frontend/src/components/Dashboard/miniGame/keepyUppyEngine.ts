@@ -1,6 +1,10 @@
 // Keepy-Uppy: tap the ball to keep it off the ground. Pure game state + canvas drawing, no
 // React - the widget owns the animation loop and feeds pointer taps in.
 //
+// Anti-cheat: a ranked run is played under a one-use server session whose seed drives every
+// random choice in the physics. On game over the widget sends the tap log, and the server
+// replays it to compute the score itself - see the backend's GameReplay.cs / GameRunVerifier.cs.
+//
 // Scoring: +1 per touch. A touch near the middle of the ball is "perfect" and builds a combo;
 // each perfect touch adds the combo (capped) on top. Stars that drift in add +5 when the ball
 // passes through them. Gravity rises with every touch, and wind starts blowing after 20.
@@ -43,17 +47,54 @@ interface FloatText {
   life: number;
 }
 
+/** One tap during a run: the fixed-step tick it landed before, and where, in world units. */
+export interface TapRecord {
+  t: number;
+  x: number;
+  y: number;
+}
+
+/** Everything the server needs to replay a run and work out the score itself. */
+export interface RunReplay {
+  sessionId: string;
+  width: number;
+  height: number;
+  startY: number;
+  taps: TapRecord[];
+  /** Taps that came from script (event.isTrusted false), not from a real pointer. */
+  untrustedTaps: number;
+}
+
 export interface RunResult {
   score: number;
   touches: number;
   bestCombo: number;
+  /** Null when the run had no server session, so it cannot be ranked. */
+  replay: RunReplay | null;
 }
 
+// The physics below is replayed tap for tap on the server (GameReplay.cs) to check a submitted
+// score, so it must stay deterministic: a fixed time step, the seeded rng for anything random,
+// and plain + - * / sqrt only. Math.random is fine for visuals (particles, shake) only.
+// Change a rule here and change GameReplay.cs the same way, or every run will be rejected.
+export const SIM_HZ = 120;
+const DT = 1 / SIM_HZ;
 const COMBO_CAP = 10;
 const STAR_POINTS = 5;
 const WIND_FROM_TOUCH = 20;
 const STARS_FROM_TOUCH = 5;
 const KICK_COOLDOWN = 0.12;
+
+/** mulberry32: a small seeded PRNG, ported exactly in GameReplay.cs. */
+export function seededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export class KeepyUppyGame {
   phase: Phase = "idle";
@@ -62,8 +103,12 @@ export class KeepyUppyGame {
   combo = 0;
   bestCombo = 0;
 
+  /** World size: fixed for a run, so the replay matches whatever the window does. */
   private w = 600;
   private h = 300;
+  /** Canvas size in CSS pixels. */
+  private viewW = 600;
+  private viewH = 300;
   private ball: Ball = { x: 300, y: 150, vx: 0, vy: 0, r: 22, rot: 0 };
   private stars: Star[] = [];
   private particles: Particle[] = [];
@@ -75,16 +120,36 @@ export class KeepyUppyGame {
   private time = 0;
   private shake = 0;
   private overAt = 0;
+  private acc = 0;
+
+  private rng: () => number = Math.random;
+  private session: { id: string; seed: number } | null = null;
+  private runSession: { id: string; seed: number } | null = null;
+  private tick = 0;
+  private startY = 0;
+  private taps: TapRecord[] = [];
+  private untrustedTaps = 0;
 
   constructor(private onGameOver: (result: RunResult) => void) {}
 
+  /** The server session the next run is played under. A run that starts without one is not ranked. */
+  setSession(session: { id: string; seed: number } | null) {
+    this.session = session;
+  }
+
+  get hasSession() {
+    return this.session !== null;
+  }
+
   resize(w: number, h: number) {
-    const sx = w / this.w;
-    this.w = w;
-    this.h = h;
-    this.ball.r = Math.max(16, Math.min(28, h * 0.075));
-    this.ball.x = Math.min(Math.max(this.ball.x * sx, this.ball.r), w - this.ball.r);
-    if (this.phase !== "playing") this.restBall();
+    this.viewW = w;
+    this.viewH = h;
+    if (this.phase === "playing") return; // the world keeps its size until the ball drops
+    this.w = Math.round(w);
+    this.h = Math.round(h);
+    this.ball.r = Math.max(16, Math.min(28, this.h * 0.075));
+    this.ball.x = this.w / 2;
+    this.restBall();
   }
 
   private get floor() {
@@ -112,30 +177,61 @@ export class KeepyUppyGame {
     this.wind = 0;
     this.windTimer = 0;
     this.starTimer = 3;
-    this.ball.x = this.w / 2;
+    this.cooldown = 0;
+    this.tick = 0;
+    this.taps = [];
+    this.untrustedTaps = 0;
+    this.runSession = null;
+    this.rng = Math.random;
+    this.resize(this.viewW, this.viewH);
     this.ball.rot = 0;
-    this.restBall();
   }
 
   /** A tap at (x, y) in CSS pixels. Returns true if it touched the ball. */
-  tap(x: number, y: number): boolean {
+  tap(cssX: number, cssY: number, trusted = true): boolean {
     if (this.phase === "over") {
       // Ignore the taps that were already on their way when the ball landed.
       if (this.time - this.overAt > 0.7) this.reset();
       return false;
     }
+    const x = (cssX * this.w) / this.viewW;
+    const y = (cssY * this.h) / this.viewH;
     const b = this.ball;
-    const reach = b.r * 1.6;
-    if (Math.hypot(x - b.x, y - b.y) > reach || this.cooldown > 0) return false;
 
-    if (this.phase === "idle") this.phase = "playing";
+    if (this.phase === "idle") {
+      if (!this.reaches(x, y)) return false;
+      // The run starts on the first touch: from here every tap is logged for the replay.
+      this.phase = "playing";
+      this.runSession = this.session;
+      this.session = null;
+      this.rng = this.runSession ? seededRng(this.runSession.seed) : Math.random;
+      this.startY = b.y;
+      this.tick = 0;
+      this.taps = [];
+      this.untrustedTaps = 0;
+    }
+    this.taps.push({ t: this.tick, x, y });
+    if (!trusted) this.untrustedTaps += 1;
+    return this.kick(x, y);
+  }
+
+  private reaches(x: number, y: number) {
+    const b = this.ball;
+    const dx = x - b.x;
+    const dy = y - b.y;
+    return Math.sqrt(dx * dx + dy * dy) <= b.r * 1.6 && this.cooldown <= 0;
+  }
+
+  private kick(x: number, y: number): boolean {
+    const b = this.ball;
+    if (!this.reaches(x, y)) return false;
 
     // Where on the ball you hit decides the sideways push: tap left of centre, ball goes right.
     const offset = Math.max(-1.5, Math.min(1.5, (x - b.x) / b.r));
     const perfect = Math.abs(offset) < 0.35;
 
-    b.vy = -Math.sqrt(2 * this.gravity * this.h * (0.5 + Math.random() * 0.12));
-    b.vx = b.vx * 0.25 - offset * this.h * 1.3 + (Math.random() - 0.5) * this.h * 0.15;
+    b.vy = -Math.sqrt(2 * this.gravity * this.h * (0.5 + this.rng() * 0.12));
+    b.vx = b.vx * 0.25 - offset * this.h * 1.3 + (this.rng() - 0.5) * this.h * 0.15;
     this.cooldown = KICK_COOLDOWN;
 
     this.touches += 1;
@@ -156,20 +252,31 @@ export class KeepyUppyGame {
     return true;
   }
 
-  update(dt: number) {
-    dt = Math.min(dt, 1 / 30);
+  /** Advance by real elapsed seconds, in fixed steps so the run can be replayed exactly. */
+  update(elapsed: number) {
+    // A hidden tab can come back with a huge gap; don't fast-forward through it.
+    this.acc += Math.min(Math.max(elapsed, 0), 0.25);
+    while (this.acc >= DT) {
+      this.acc -= DT;
+      this.step();
+    }
+  }
+
+  private step() {
+    const dt = DT;
     this.time += dt;
     this.cooldown = Math.max(0, this.cooldown - dt);
     this.shake = Math.max(0, this.shake - dt * 30);
     const b = this.ball;
 
     if (this.phase === "playing") {
+      this.tick += 1;
       b.vy += this.gravity * dt;
       if (this.touches >= WIND_FROM_TOUCH) {
         this.windTimer -= dt;
         if (this.windTimer <= 0) {
-          this.windTimer = 3 + Math.random() * 3;
-          this.wind = (Math.random() - 0.5) * this.h * 1.2;
+          this.windTimer = 3 + this.rng() * 3;
+          this.wind = (this.rng() - 0.5) * this.h * 1.2;
         }
         b.vx += this.wind * dt;
       }
@@ -200,7 +307,22 @@ export class KeepyUppyGame {
         this.shake = 8;
         this.burst(b.x, this.floor, "#a3e635", 18);
         this.stars = [];
-        this.onGameOver({ score: this.score, touches: this.touches, bestCombo: this.bestCombo });
+        const s = this.runSession;
+        this.onGameOver({
+          score: this.score,
+          touches: this.touches,
+          bestCombo: this.bestCombo,
+          replay: s
+            ? {
+                sessionId: s.id,
+                width: this.w,
+                height: this.h,
+                startY: this.startY,
+                taps: this.taps,
+                untrustedTaps: this.untrustedTaps,
+              }
+            : null,
+        });
       }
     } else {
       // Settle after a drop; on the start screen do a little idle bob.
@@ -237,11 +359,11 @@ export class KeepyUppyGame {
     if (this.touches >= STARS_FROM_TOUCH) {
       this.starTimer -= dt;
       if (this.starTimer <= 0 && this.stars.length === 0) {
-        this.starTimer = 5 + Math.random() * 4;
+        this.starTimer = 5 + this.rng() * 4;
         const r = this.ball.r * 0.7;
         this.stars.push({
-          x: r * 2 + Math.random() * (this.w - r * 4),
-          y: this.h * 0.12 + Math.random() * this.h * 0.4,
+          x: r * 2 + this.rng() * (this.w - r * 4),
+          y: this.h * 0.12 + this.rng() * this.h * 0.4,
           r,
           ttl: 6,
           age: 0,
@@ -251,7 +373,9 @@ export class KeepyUppyGame {
     const b = this.ball;
     for (const s of this.stars) {
       s.age += dt;
-      if (Math.hypot(s.x - b.x, s.y - b.y) < s.r + b.r) {
+      const dx = s.x - b.x;
+      const dy = s.y - b.y;
+      if (Math.sqrt(dx * dx + dy * dy) < s.r + b.r) {
         s.age = s.ttl;
         this.score += STAR_POINTS;
         this.addText(s.x, s.y - 14, `+${STAR_POINTS} STAR`, "#fde047");
@@ -287,6 +411,14 @@ export class KeepyUppyGame {
   // ---------------------------------------------------------------- drawing
 
   draw(ctx: CanvasRenderingContext2D, best: number) {
+    // The world keeps its size during a run; if the window resized meanwhile, stretch it to fit.
+    ctx.save();
+    ctx.scale(this.viewW / this.w, this.viewH / this.h);
+    this.drawWorld(ctx, best);
+    ctx.restore();
+  }
+
+  private drawWorld(ctx: CanvasRenderingContext2D, best: number) {
     ctx.save();
     if (this.shake > 0) ctx.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
 

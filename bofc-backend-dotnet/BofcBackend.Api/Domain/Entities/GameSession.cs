@@ -3,8 +3,8 @@ namespace BofcBackend.Api.Domain.Entities;
 /// <summary>
 /// A one-use ticket for one ranked Keepy-Uppy run. The server picks the seed that drives every
 /// random choice in the game's physics, and records when it was issued, so a submitted run can
-/// be replayed and timed (see Features/MiniGame/GameRunVerifier). A player holds at most one
-/// open session: starting a new one closes the old.
+/// be replayed and timed (see Features/MiniGame/GameRunVerifier). A player holds at most a few
+/// open sessions (one per open tab); starting one more closes the oldest.
 /// </summary>
 public class GameSession
 {

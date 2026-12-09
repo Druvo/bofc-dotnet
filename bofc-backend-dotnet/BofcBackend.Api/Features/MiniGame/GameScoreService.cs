@@ -16,8 +16,12 @@ namespace BofcBackend.Api.Features.MiniGame;
 public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser, ILogger<GameScoreService> logger)
 {
     private const int LeaderboardSize = 10;
-    /// <summary>A session must be used within this time.</summary>
-    private static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(1);
+    /// <summary>A session must be used within this time. Long, because the dashboard can sit open
+    /// for hours before a run; the real-time check does not depend on it.</summary>
+    private static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(12);
+    /// <summary>Open sessions a player may hold: one per open dashboard tab or device, within reason.
+    /// Starting one more closes the oldest, never the newest few, so a run in progress keeps its own.</summary>
+    private const int MaxOpenSessions = 5;
     /// <summary>At most this many sessions per player in <see cref="RateWindow"/>.</summary>
     private const int MaxSessionsPerWindow = 60;
     private static readonly TimeSpan RateWindow = TimeSpan.FromMinutes(10);
@@ -38,9 +42,18 @@ public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser,
             throw new BadRequestException("Too many games in a short time. Take a break and try again in a few minutes.",
                 HttpStatusCode.TooManyRequests);
 
-        // One open session per player, so runs cannot be prepared in parallel.
-        await db.GameSessions.Where(s => s.PlayerId == playerId && s.ClosedAt == null)
-            .ExecuteUpdateAsync(u => u.SetProperty(s => s.ClosedAt, now).SetProperty(s => s.Outcome, "replaced"));
+        // Few open sessions per player, so runs cannot be prepared in bulk. Closing all of them here
+        // broke games in progress: a second tab, or the next-run request racing the score submit,
+        // closed the session of the run being played.
+        var toClose = await db.GameSessions
+            .Where(s => s.PlayerId == playerId && s.ClosedAt == null)
+            .OrderByDescending(s => s.IssuedAt)
+            .Skip(MaxOpenSessions - 1)
+            .Select(s => s.Id)
+            .ToListAsync();
+        if (toClose.Count > 0)
+            await db.GameSessions.Where(s => toClose.Contains(s.Id))
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.ClosedAt, now).SetProperty(s => s.Outcome, "replaced"));
 
         var session = new GameSession
         {

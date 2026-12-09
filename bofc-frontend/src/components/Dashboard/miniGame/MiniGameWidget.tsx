@@ -274,6 +274,9 @@ const MiniGameWidget: React.FC = () => {
 
   const onRunEnd = useCallback(
     (r: RunResult) => {
+      // The next run's session is asked for at once, so it is ready when the player taps again.
+      // The server keeps a few sessions open per player, so this never closes the session of the
+      // run being submitted.
       requestSession();
       if (r.touches === 0) return;
       if (!r.replay) {

@@ -32,6 +32,9 @@
     <Compile Include="../BofcBackend.Api/Features/Fixtures/Models/*.cs" LinkBase="Api/Features/Fixtures/Models" />
     <Compile Include="../BofcBackend.Api/Features/Fixtures/IFixtureGenerationService.cs" LinkBase="Api/Features/Fixtures" />
     <Compile Include="../BofcBackend.Api/Features/Fixtures/FixtureGenerationService.cs" LinkBase="Api/Features/Fixtures" />
+    <Compile Include="../BofcBackend.Api/Features/MiniGame/GameReplay.cs" LinkBase="Api/Features/MiniGame" />
+    <Compile Include="../BofcBackend.Api/Features/MiniGame/GameRunVerifier.cs" LinkBase="Api/Features/MiniGame" />
+    <None Include="Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

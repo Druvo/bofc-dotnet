@@ -1,3 +1,6 @@
+using System.Net;
+using System.Security.Cryptography;
+using BofcBackend.Api.Common.Exceptions;
 using BofcBackend.Api.Common.Security;
 using BofcBackend.Api.Common.Util;
 using BofcBackend.Api.Data;
@@ -7,15 +10,89 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BofcBackend.Api.Features.MiniGame;
 
-/// <summary>Scores and leaderboard for the dashboard mini game - see <see cref="GameScore"/>.</summary>
-public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser)
+/// <summary>Scores and leaderboard for the dashboard mini game - see <see cref="GameScore"/>.
+/// A score is saved only for a run played under a server session whose tap log passes
+/// <see cref="GameRunVerifier"/>.</summary>
+public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser, ILogger<GameScoreService> logger)
 {
     private const int LeaderboardSize = 10;
+    /// <summary>A session must be used within this time.</summary>
+    private static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(1);
+    /// <summary>At most this many sessions per player in <see cref="RateWindow"/>.</summary>
+    private const int MaxSessionsPerWindow = 60;
+    private static readonly TimeSpan RateWindow = TimeSpan.FromMinutes(10);
+    private const string RejectedMessage =
+        "This run could not be verified as played by hand, so it was not saved.";
+
+    /// <summary>Opens the one-use session the next run is played under, and closes any open one.</summary>
+    public async Task<StartGameSessionResponse> StartSessionAsync()
+    {
+        var playerId = currentUser.GetPlayerId();
+        var now = DateTime.UtcNow;
+
+        // Old sessions are only needed for the rate limit; keep a day for an admin to look at.
+        await db.GameSessions.Where(s => s.PlayerId == playerId && s.IssuedAt < now.AddDays(-1)).ExecuteDeleteAsync();
+
+        var recent = await db.GameSessions.CountAsync(s => s.PlayerId == playerId && s.IssuedAt >= now - RateWindow);
+        if (recent >= MaxSessionsPerWindow)
+            throw new BadRequestException("Too many games in a short time. Take a break and try again in a few minutes.",
+                HttpStatusCode.TooManyRequests);
+
+        // One open session per player, so runs cannot be prepared in parallel.
+        await db.GameSessions.Where(s => s.PlayerId == playerId && s.ClosedAt == null)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.ClosedAt, now).SetProperty(s => s.Outcome, "replaced"));
+
+        var session = new GameSession
+        {
+            Id = Guid.NewGuid(),
+            PlayerId = playerId,
+            Seed = RandomNumberGenerator.GetInt32(int.MaxValue),
+            IssuedAt = now,
+        };
+        db.GameSessions.Add(session);
+        await db.SaveChangesAsync();
+        return new StartGameSessionResponse { SessionId = session.Id, Seed = session.Seed };
+    }
 
     public async Task<SubmitGameScoreResponse> SubmitAsync(SubmitGameScoreRequest request)
     {
         var playerId = currentUser.GetPlayerId();
-        var score = request.Score!.Value;
+        var now = DateTime.UtcNow;
+
+        // Close the session in the same statement that checks it, so it can be used only once.
+        var sessionId = request.SessionId!.Value;
+        var claimed = await db.GameSessions
+            .Where(s => s.Id == sessionId && s.PlayerId == playerId && s.ClosedAt == null && s.IssuedAt > now - SessionLifetime)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.ClosedAt, now));
+        if (claimed == 0)
+            throw new BadRequestException("This game session has expired or was already used. Start a new game.");
+        var session = await db.GameSessions.SingleAsync(s => s.Id == sessionId);
+
+        var verdict = GameRunVerifier.Verify(
+            new GameRunClaim(
+                (uint)session.Seed,
+                request.Width!.Value,
+                request.Height!.Value,
+                request.StartY!.Value,
+                request.Taps!.Select(t => new ReplayTap(t.T, t.X, t.Y)).ToList(),
+                request.UntrustedTaps,
+                request.Score!.Value,
+                request.Touches!.Value,
+                request.BestCombo ?? 0),
+            (now - session.IssuedAt).TotalSeconds);
+
+        var outcome = verdict.Accepted ? "accepted" : $"rejected: {verdict.RejectReason}";
+        session.Outcome = outcome.Length > 300 ? outcome[..300] : outcome;
+        if (!verdict.Accepted)
+        {
+            await db.SaveChangesAsync();
+            logger.LogWarning("Mini game run rejected for player {PlayerId}, session {SessionId}: {Reason}",
+                playerId, sessionId, verdict.RejectReason);
+            throw new BadRequestException(RejectedMessage);
+        }
+
+        var run = verdict.Outcome!;
+        var score = run.Score;
 
         var previousBest = await db.GameScores.AsNoTracking()
             .Where(s => s.PlayerId == playerId)
@@ -26,8 +103,8 @@ public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser)
         {
             PlayerId = playerId,
             Score = score,
-            Touches = request.Touches!.Value,
-            BestCombo = request.BestCombo ?? 0,
+            Touches = run.Touches,
+            BestCombo = run.BestCombo,
         });
         await db.SaveChangesAsync();
 
@@ -106,6 +183,15 @@ public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser)
                 Rank = mine == null ? null : await RankOfAsync(scores, mine.Best),
             },
         };
+    }
+
+    /// <summary>Admin moderation: removes every saved run of one player. Returns how many were removed.</summary>
+    public async Task<int> DeletePlayerScoresAsync(long playerId)
+    {
+        var removed = await db.GameScores.Where(s => s.PlayerId == playerId).ExecuteDeleteAsync();
+        logger.LogWarning("Admin {AdminId} removed {Count} mini game scores of player {PlayerId}",
+            currentUser.GetPlayerId(), removed, playerId);
+        return removed;
     }
 
     /// <summary>1 + the number of players whose best beats <paramref name="score"/>.</summary>

@@ -1,5 +1,6 @@
 import apiSlice from "../../api/apiSlice";
 import { BasicResType } from "../../responesTypes";
+import type { RunReplay } from "../../../components/Dashboard/miniGame/keepyUppyEngine";
 
 const apiWithTags = apiSlice.enhanceEndpoints({
   addTagTypes: ["miniGameLeaderboard"],
@@ -24,6 +25,11 @@ export interface GameLeaderboard {
   totalPlayers: number;
 }
 
+export interface GameSession {
+  sessionId: string;
+  seed: number;
+}
+
 export interface SubmitGameScoreResult {
   score: number;
   isPersonalBest: boolean;
@@ -43,9 +49,18 @@ export const miniGameApi = apiWithTags.injectEndpoints({
       providesTags: ["miniGameLeaderboard"],
     }),
 
+    /** A one-use server session (seed) for the next run; only runs played under one are ranked. */
+    startGameSession: builder.mutation<BasicResType & { content: GameSession }, void>({
+      query: () => ({
+        url: `/mini-game/sessions`,
+        method: "POST",
+      }),
+    }),
+
+    /** The claimed result plus the tap log; the server replays it and saves its own score. */
     submitGameScore: builder.mutation<
       BasicResType & { content: SubmitGameScoreResult },
-      { score: number; touches: number; bestCombo: number }
+      { score: number; touches: number; bestCombo: number } & RunReplay
     >({
       query: (body) => ({
         url: `/mini-game/scores`,
@@ -54,9 +69,23 @@ export const miniGameApi = apiWithTags.injectEndpoints({
       }),
       invalidatesTags: ["miniGameLeaderboard"],
     }),
+
+    /** Admin only: remove every run of one player from the leaderboard. */
+    deletePlayerGameScores: builder.mutation<BasicResType & { content: { removed: number } }, { playerId: number }>({
+      query: ({ playerId }) => ({
+        url: `/mini-game/scores/players/${playerId}`,
+        method: "DELETE",
+      }),
+      invalidatesTags: ["miniGameLeaderboard"],
+    }),
   }),
 });
 
-export const { useGetGameLeaderboardQuery, useSubmitGameScoreMutation } = miniGameApi;
+export const {
+  useGetGameLeaderboardQuery,
+  useStartGameSessionMutation,
+  useSubmitGameScoreMutation,
+  useDeletePlayerGameScoresMutation,
+} = miniGameApi;
 
 export default miniGameApi;

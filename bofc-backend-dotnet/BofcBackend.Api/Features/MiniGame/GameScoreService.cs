@@ -13,7 +13,8 @@ namespace BofcBackend.Api.Features.MiniGame;
 /// <summary>Scores and leaderboard for the dashboard mini game - see <see cref="GameScore"/>.
 /// A score is saved only for a run played under a server session whose tap log passes
 /// <see cref="GameRunVerifier"/>.</summary>
-public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser, ILogger<GameScoreService> logger)
+public class GameScoreService(
+    BofcDbContext db, ICurrentUserService currentUser, IConfiguration config, ILogger<GameScoreService> logger)
 {
     private const int LeaderboardSize = 10;
     /// <summary>A session must be used within this time. Long, because the dashboard can sit open
@@ -107,27 +108,72 @@ public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser,
         var run = verdict.Outcome!;
         var score = run.Score;
 
-        var previousBest = await db.GameScores.AsNoTracking()
+        var approvedScores = db.GameScores.AsNoTracking().Where(s => s.Approved);
+        var previousBest = await approvedScores
             .Where(s => s.PlayerId == playerId)
             .Select(s => (int?)s.Score)
             .MaxAsync();
 
+        var needsReview = score > ReviewAboveScore;
         db.GameScores.Add(new GameScore
         {
             PlayerId = playerId,
             Score = score,
             Touches = run.Touches,
             BestCombo = run.BestCombo,
+            Approved = !needsReview,
         });
         await db.SaveChangesAsync();
+        if (needsReview)
+            logger.LogInformation("Mini game run of {Score} by player {PlayerId} waits for admin review", score, playerId);
 
-        var best = Math.Max(previousBest ?? 0, score);
+        var best = needsReview ? previousBest ?? 0 : Math.Max(previousBest ?? 0, score);
         return new SubmitGameScoreResponse
         {
             Score = score,
-            IsPersonalBest = score > 0 && (previousBest == null || score > previousBest),
-            AllTimeRank = await RankOfAsync(db.GameScores.AsNoTracking(), best),
+            PendingReview = needsReview,
+            IsPersonalBest = !needsReview && score > 0 && (previousBest == null || score > previousBest),
+            AllTimeRank = await RankOfAsync(approvedScores, best),
         };
+    }
+
+    /// <summary>Scores above this wait for an admin before they count (config MiniGame:ReviewAboveScore).</summary>
+    private int ReviewAboveScore => config.GetValue("MiniGame:ReviewAboveScore", DefaultReviewAboveScore);
+    public const int DefaultReviewAboveScore = 300;
+
+    /// <summary>Admin: high-score runs waiting for a decision, newest first.</summary>
+    public async Task<List<GamePendingReview>> GetPendingReviewsAsync() =>
+        await db.GameScores.AsNoTracking()
+            .Where(s => !s.Approved)
+            .OrderByDescending(s => s.CreatedDate)
+            .Join(db.Players, s => s.PlayerId, p => p.Id, (s, p) => new GamePendingReview
+            {
+                Id = s.Id,
+                PlayerId = s.PlayerId,
+                PlayerName = p.Name,
+                ProfilePhoto = p.ProfilePhoto,
+                Score = s.Score,
+                Touches = s.Touches,
+                BestCombo = s.BestCombo,
+                PlayedAt = s.CreatedDate,
+            })
+            .ToListAsync();
+
+    /// <summary>Admin: let a waiting run onto the leaderboard.</summary>
+    public async Task ApproveAsync(long scoreId)
+    {
+        var changed = await db.GameScores.Where(s => s.Id == scoreId && !s.Approved)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Approved, true));
+        if (changed == 0) throw new ResourceNotFoundException("No run waiting for review with that id.");
+        logger.LogInformation("Admin {AdminId} approved mini game run {ScoreId}", currentUser.GetPlayerId(), scoreId);
+    }
+
+    /// <summary>Admin: throw a waiting run away.</summary>
+    public async Task RejectAsync(long scoreId)
+    {
+        var removed = await db.GameScores.Where(s => s.Id == scoreId && !s.Approved).ExecuteDeleteAsync();
+        if (removed == 0) throw new ResourceNotFoundException("No run waiting for review with that id.");
+        logger.LogWarning("Admin {AdminId} rejected mini game run {ScoreId}", currentUser.GetPlayerId(), scoreId);
     }
 
     /// <param name="period">"month" for the current club month, anything else for all time.</param>
@@ -136,7 +182,7 @@ public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser,
         var playerId = currentUser.GetPlayerId();
         var isMonth = string.Equals(period, "month", StringComparison.OrdinalIgnoreCase);
 
-        var scores = db.GameScores.AsNoTracking();
+        var scores = db.GameScores.AsNoTracking().Where(s => s.Approved);
         if (isMonth)
         {
             // CreatedDate is UTC; the month boundary is the club's (Dhaka) month.
@@ -194,6 +240,7 @@ public class GameScoreService(BofcDbContext db, ICurrentUserService currentUser,
                 BestScore = mine?.Best ?? 0,
                 GamesPlayed = mine?.Count ?? 0,
                 Rank = mine == null ? null : await RankOfAsync(scores, mine.Best),
+                PendingReviews = await db.GameScores.CountAsync(s => s.PlayerId == playerId && !s.Approved),
             },
         };
     }

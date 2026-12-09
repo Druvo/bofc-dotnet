@@ -21,4 +21,9 @@ public class GameScore : AuditableEntity
 
     /// <summary>Longest run of "perfect" (centre-of-ball) touches.</summary>
     public int BestCombo { get; set; }
+
+    /// <summary>False while a high score waits for an admin to check it; only approved runs count
+    /// on the leaderboard. A bot that plays like a person can pass the automatic checks, so a
+    /// person has the last word on the scores that would top the board.</summary>
+    public bool Approved { get; set; } = true;
 }

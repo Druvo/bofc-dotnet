@@ -1,14 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useSelector } from "react-redux";
 import { Popconfirm } from "antd";
-import { TrophyOutlined, DownOutlined, UpOutlined, FireOutlined, DeleteOutlined } from "@ant-design/icons";
+import {
+  TrophyOutlined,
+  DownOutlined,
+  UpOutlined,
+  FireOutlined,
+  DeleteOutlined,
+  CheckOutlined,
+  CloseOutlined,
+} from "@ant-design/icons";
 import { selectUserId, selectUserRoles } from "../../../state/slices/loginInfoSlice";
 import {
   GameSession,
   LeaderboardPeriod,
   SubmitGameScoreResult,
+  useApproveGameReviewMutation,
   useDeletePlayerGameScoresMutation,
   useGetGameLeaderboardQuery,
+  useGetPendingGameReviewsQuery,
+  useRejectGameReviewMutation,
   useStartGameSessionMutation,
   useSubmitGameScoreMutation,
 } from "../../../state/features/miniGame/miniGameSlice";
@@ -19,7 +30,27 @@ import { KeepyUppyGame, RunResult } from "./keepyUppyEngine";
 const COLLAPSED_KEY = "bofc.miniGame.collapsed";
 const MEDALS = ["#facc15", "#cbd5e1", "#d97706"];
 
-/** Canvas + animation loop for one KeepyUppyGame. Reports each finished run. */
+// Taken once, when this module loads: a script that runs later cannot swap them for fakes.
+const nativeComposedPath = Event.prototype.composedPath;
+const nativeIsTrusted = Object.getOwnPropertyDescriptor(new Event("probe"), "isTrusted")?.get;
+
+/** True only for a real Event that the browser made from user input. A script cannot fake this:
+ * an event it dispatches has isTrusted false, and an object dressed up as an event fails the
+ * native calls below. */
+function isRealUserEvent(e: Event): boolean {
+  try {
+    nativeComposedPath.call(e);
+    return nativeIsTrusted ? nativeIsTrusted.call(e) === true : e.isTrusted === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Canvas + animation loop for one KeepyUppyGame. Reports each finished run.
+ *
+ * Anti-bot: the game object lives only inside the effect below - never in a ref, state or
+ * window - so a page script (or a browser agent) cannot find it through React and call tap()
+ * itself. The only way in is a real pointer event on the canvas. */
 const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd: (r: RunResult) => void }> = ({
   best,
   session,
@@ -29,10 +60,15 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bestRef = useRef(best);
   const onRunEndRef = useRef(onRunEnd);
-  const gameRef = useRef<KeepyUppyGame | null>(null);
+  const sessionRef = useRef<GameSession | null>(null);
 
   bestRef.current = best;
   onRunEndRef.current = onRunEnd;
+
+  // The next run is played under this session; the game takes it (once) when the run starts.
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -41,8 +77,22 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const game = new KeepyUppyGame((r) => onRunEndRef.current(r));
-    gameRef.current = game;
+    const game = new KeepyUppyGame(
+      (r) => onRunEndRef.current(r),
+      () => {
+        const s = sessionRef.current;
+        sessionRef.current = null;
+        return s ? { id: s.sessionId, seed: s.seed } : null;
+      }
+    );
+
+    const onPointerDown = (e: PointerEvent) => {
+      e.preventDefault();
+      if (!isRealUserEvent(e)) return;
+      const rect = canvas.getBoundingClientRect();
+      game.tap(e.clientX - rect.left, e.clientY - rect.top);
+    };
+    canvas.addEventListener("pointerdown", onPointerDown);
 
     const fit = () => {
       const width = wrap.clientWidth;
@@ -72,30 +122,71 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      canvas.removeEventListener("pointerdown", onPointerDown);
     };
   }, []);
-
-  // The next run is played under this session; the game takes it when the run starts.
-  useEffect(() => {
-    gameRef.current?.setSession(session ? { id: session.sessionId, seed: session.seed } : null);
-  }, [session]);
-
-  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    // isTrusted is false for events a script dispatched; the server refuses runs that have any.
-    gameRef.current?.tap(e.clientX - rect.left, e.clientY - rect.top, e.nativeEvent.isTrusted);
-    e.preventDefault();
-  };
 
   return (
     <div ref={wrapRef} className="w-full overflow-hidden rounded-xl">
       <canvas
         ref={canvasRef}
-        onPointerDown={onPointerDown}
         className="block w-full cursor-pointer select-none"
         style={{ touchAction: "manipulation" }}
         aria-label="Keepy-Uppy mini game: tap the ball to keep it in the air"
       />
+    </div>
+  );
+};
+
+/** Admin only: high scores that wait for a person to approve them before they count. */
+const PendingReviews: React.FC = () => {
+  const { data } = useGetPendingGameReviewsQuery(undefined, { pollingInterval: 60_000 });
+  const [approve] = useApproveGameReviewMutation();
+  const [reject] = useRejectGameReviewMutation();
+  const reviews = data?.content ?? [];
+  if (reviews.length === 0) return null;
+
+  return (
+    <div className="mb-3 rounded-lg border border-warning-200 bg-warning-50 p-2 dark:border-warning-500/30 dark:bg-warning-500/10">
+      <p className="mb-1.5 px-1 text-theme-xs font-semibold text-warning-700 dark:text-warning-400">
+        {reviews.length} high {reviews.length === 1 ? "score waits" : "scores wait"} for your check
+      </p>
+      <ul className="max-h-40 space-y-1 overflow-y-auto">
+        {reviews.map((r) => (
+          <li key={r.id} className="flex items-center gap-2 rounded-md bg-white px-2 py-1 dark:bg-white/5">
+            <Avatar src={toAbsolutePlayerPhotoUrl(r.profilePhoto)} name={r.playerName} seed={r.playerId} size={22} />
+            <span className="min-w-0 flex-1 truncate text-theme-xs text-gray-700 dark:text-gray-300">
+              <b>{r.playerName}</b> · {r.score} pts · {r.touches} touches · combo x{r.bestCombo} ·{" "}
+              {new Date(r.playedAt.endsWith("Z") ? r.playedAt : `${r.playedAt}Z`).toLocaleString()}
+            </span>
+            <button
+              type="button"
+              onClick={() => approve({ id: r.id })}
+              className="rounded p-1 text-success-600 hover:bg-success-50 dark:hover:bg-success-500/15"
+              aria-label={`Approve ${r.playerName}'s ${r.score}`}
+              title="Approve: show it on the leaderboard"
+            >
+              <CheckOutlined />
+            </button>
+            <Popconfirm
+              title={`Reject ${r.playerName}'s ${r.score} pts?`}
+              description="The run is deleted. This cannot be undone."
+              okText="Reject"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => reject({ id: r.id })}
+            >
+              <button
+                type="button"
+                className="rounded p-1 text-gray-400 hover:bg-error-50 hover:text-error-500 dark:hover:bg-error-500/15"
+                aria-label={`Reject ${r.playerName}'s ${r.score}`}
+                title="Reject: delete this run"
+              >
+                <CloseOutlined />
+              </button>
+            </Popconfirm>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 };
@@ -146,6 +237,15 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
         ))}
       </div>
 
+      {isAdmin && <PendingReviews />}
+
+      {!lastResult && !!board?.me.pendingReviews && (
+        <p className="mb-3 rounded-lg bg-gray-50 px-3 py-2 text-theme-xs text-gray-500 dark:bg-white/5 dark:text-gray-400">
+          {board.me.pendingReviews === 1 ? "1 of your scores is" : `${board.me.pendingReviews} of your scores are`}{" "}
+          waiting for an admin to check.
+        </p>
+      )}
+
       {lastResult && (
         <div
           className={`mb-3 rounded-lg px-3 py-2 text-theme-xs ${
@@ -154,7 +254,12 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
               : "bg-brand-50 text-brand-700 dark:bg-brand-500/15 dark:text-brand-300"
           }`}
         >
-          {lastResult.isPersonalBest ? (
+          {lastResult.pendingReview ? (
+            <>
+              <FireOutlined /> <b>{lastResult.score}</b> pts! Scores this high show on the leaderboard after an admin
+              checks them.
+            </>
+          ) : lastResult.isPersonalBest ? (
             <>
               <FireOutlined /> New personal best: <b>{lastResult.score}</b>. You're #{lastResult.allTimeRank} all time.
             </>

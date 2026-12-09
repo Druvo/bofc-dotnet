@@ -31,6 +31,31 @@ public class GameScoreController(GameScoreService service) : ControllerBase
         return ResponseBuilder.BuildSuccessResponse(HttpStatusCode.OK, RestResponseMessage.DeleteOk, new { removed });
     }
 
+    /// <summary>Admin: high-score runs waiting for review.</summary>
+    [HttpGet("reviews")]
+    [Authorize(Roles = PlayerRoleNames.AdminOrSuperAdmin)]
+    public async Task<IActionResult> GetPendingReviews()
+    {
+        var reviews = await service.GetPendingReviewsAsync();
+        return ResponseBuilder.BuildSuccessResponse(HttpStatusCode.OK, RestResponseMessage.FetchOk, reviews);
+    }
+
+    [HttpPost("reviews/{scoreId:long}/approve")]
+    [Authorize(Roles = PlayerRoleNames.AdminOrSuperAdmin)]
+    public async Task<IActionResult> Approve(long scoreId)
+    {
+        await service.ApproveAsync(scoreId);
+        return ResponseBuilder.BuildSuccessResponse(HttpStatusCode.OK, RestResponseMessage.UpdateOk, new { scoreId });
+    }
+
+    [HttpDelete("reviews/{scoreId:long}")]
+    [Authorize(Roles = PlayerRoleNames.AdminOrSuperAdmin)]
+    public async Task<IActionResult> Reject(long scoreId)
+    {
+        await service.RejectAsync(scoreId);
+        return ResponseBuilder.BuildSuccessResponse(HttpStatusCode.OK, RestResponseMessage.DeleteOk, new { scoreId });
+    }
+
     [HttpPost("scores")]
     public async Task<IActionResult> Submit([FromBody] SubmitGameScoreRequest request)
     {

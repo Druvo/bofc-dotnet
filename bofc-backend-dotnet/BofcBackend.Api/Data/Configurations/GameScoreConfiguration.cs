@@ -15,6 +15,7 @@ public class GameScoreConfiguration : IEntityTypeConfiguration<GameScore>
         builder.Property(s => s.Score).HasColumnName("score").IsRequired();
         builder.Property(s => s.Touches).HasColumnName("touches").IsRequired();
         builder.Property(s => s.BestCombo).HasColumnName("best_combo").IsRequired();
+        builder.Property(s => s.Approved).HasColumnName("approved").IsRequired();
 
         builder.Property(s => s.CreatedBy).HasColumnName("created_by").IsRequired();
         builder.Property(s => s.CreatedDate).HasColumnName("created_date").IsRequired();

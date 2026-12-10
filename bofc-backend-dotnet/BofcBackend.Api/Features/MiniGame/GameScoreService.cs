@@ -245,22 +245,22 @@ public class GameScoreService(
         };
     }
 
-    /// <summary>Admin moderation: removes every saved run of one player. Returns how many were removed.</summary>
-    /// <summary>Removes a player's runs but keeps their last recorded (approved) one, so they stay on
-    /// the board with the score they played most recently. Runs still waiting for review go too.</summary>
+    /// <summary>Admin moderation: removes the run the leaderboard shows for a player (their best approved
+    /// run). Their other runs stay, so the board then shows their next score. Returns how many were
+    /// removed: 1, or 0 when the player has no approved run.</summary>
     public async Task<int> DeletePlayerScoresAsync(long playerId)
     {
-        var keepId = await db.GameScores
+        var topId = await db.GameScores
             .Where(s => s.PlayerId == playerId && s.Approved)
-            .OrderByDescending(s => s.CreatedDate)
+            .OrderByDescending(s => s.Score)
+            .ThenByDescending(s => s.Touches)
             .ThenByDescending(s => s.Id)
             .Select(s => (long?)s.Id)
             .FirstOrDefaultAsync();
-        var removed = await db.GameScores
-            .Where(s => s.PlayerId == playerId && s.Id != keepId)
-            .ExecuteDeleteAsync();
-        logger.LogWarning("Admin {AdminId} removed {Count} mini game scores of player {PlayerId}",
-            currentUser.GetPlayerId(), removed, playerId);
+        if (topId is null) return 0;
+        var removed = await db.GameScores.Where(s => s.Id == topId).ExecuteDeleteAsync();
+        logger.LogWarning("Admin {AdminId} removed the top mini game score (run {RunId}) of player {PlayerId}",
+            currentUser.GetPlayerId(), topId, playerId);
         return removed;
     }
 

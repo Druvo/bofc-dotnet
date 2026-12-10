@@ -319,8 +319,8 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
                   </span>
                   {isAdmin && (
                     <Popconfirm
-                      title={`Remove ${e.playerName}'s scores?`}
-                      description="Every run except their last recorded one is deleted. This cannot be undone."
+                      title={`Remove ${e.playerName}'s ${e.bestScore}?`}
+                      description="Only this score is deleted. Their other runs stay, so their next score shows. This cannot be undone."
                       okText="Remove"
                       okButtonProps={{ danger: true }}
                       onConfirm={() => deleteScores({ playerId: e.playerId })}
@@ -328,8 +328,8 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
                       <button
                         type="button"
                         className="shrink-0 rounded p-1 text-gray-400 hover:bg-error-50 hover:text-error-500 dark:hover:bg-error-500/15"
-                        aria-label={`Remove ${e.playerName}'s scores`}
-                        title="Remove this player's scores (admin)"
+                        aria-label={`Remove ${e.playerName}'s top score`}
+                        title="Remove this score (admin)"
                       >
                         <DeleteOutlined />
                       </button>

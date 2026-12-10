@@ -22,7 +22,7 @@ public class GameScoreController(GameScoreService service) : ControllerBase
         return ResponseBuilder.BuildSuccessResponse(HttpStatusCode.OK, RestResponseMessage.CreateOk, session);
     }
 
-    /// <summary>Admin moderation: wipe a player's runs from the leaderboard, except their last one.</summary>
+    /// <summary>Admin moderation: remove the score the leaderboard shows for a player (their best run).</summary>
     [HttpDelete("scores/players/{playerId:long}")]
     [Authorize(Roles = PlayerRoleNames.AdminOrSuperAdmin)]
     public async Task<IActionResult> DeletePlayerScores(long playerId)

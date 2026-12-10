@@ -8,7 +8,9 @@
 // Scoring: +1 per touch. A touch near the middle of the ball is "perfect" and builds a combo;
 // each perfect touch adds the combo (capped) on top. Stars that drift in add +5 when the ball
 // passes through them. Gravity rises with every touch, and wind starts blowing after 20. Each
-// 50 points makes new gusts 20% stronger, up to 3x.
+// 50 points makes new gusts 20% stronger, up to 3x. From 30 touches a goalkeeper sometimes dives
+// in from the top and chases the ball: if he grabs it the run is over, and if he runs out of
+// time he swears and leaves. The wind drops while he is in play, until 400 points.
 
 export type Phase = "idle" | "playing" | "over";
 
@@ -47,6 +49,24 @@ interface Gust {
   len: number;
   speed: number;
   alpha: number;
+}
+
+/** The goalkeeper while he is in play. Part of the replayed physics. */
+interface Keeper {
+  x: number;
+  y: number;
+  /** Seconds since he appeared. */
+  t: number;
+}
+
+/** The goalkeeper after his turn: swearing on the way out, or running off with the ball. Visual only. */
+interface KeeperExit {
+  x: number;
+  y: number;
+  t: number;
+  carrying: boolean;
+  dir: number;
+  curse: string;
 }
 
 interface FloatText {
@@ -98,6 +118,33 @@ const WIND_STEP_GAIN = 0.2;
 const WIND_MAX_STEPS = 10;
 const STARS_FROM_TOUCH = 5;
 const KICK_COOLDOWN = 0.12;
+/** Ball radius limits, in pixels. */
+const BALL_MIN_R = 11;
+const BALL_MAX_R = 28;
+/** The goalkeeper joins in from this many touches, KEEPER_FIRST_DELAY seconds later. */
+const KEEPER_FROM_TOUCH = 30;
+const KEEPER_FIRST_DELAY = 4;
+/** Seconds between one goalkeeper leaving and the next arriving: GAP_MIN + rng * GAP_SPREAD. */
+const KEEPER_GAP_MIN = 10;
+const KEEPER_GAP_SPREAD = 8;
+/** Seconds he takes to drop in from the top (he cannot grab yet), then seconds he chases. */
+const KEEPER_ENTER = 0.8;
+const KEEPER_CHASE = 3.5;
+/** Chase speed, in pitch heights per second. */
+const KEEPER_SPEED = 0.3;
+/** He grabs the ball when his gloves come within this many ball radii of its centre. */
+const KEEPER_REACH = 1.1;
+/** From this score the wind keeps blowing while the goalkeeper is in play. */
+const BOTH_BOSSES_FROM = 400;
+const CURSES = ["#@$%!", "&%#@!!", "@#!*%?!", "$#@&!"];
+
+/**
+ * Ball radius for a pitch size: it scales with the pitch, by whichever of its height or width is
+ * tighter, so a narrow phone pitch gets a smaller ball. Same as BallRadius in GameReplay.cs.
+ */
+export function ballRadius(w: number, h: number): number {
+  return Math.max(BALL_MIN_R, Math.min(BALL_MAX_R, h * 0.075, w * 0.036));
+}
 
 /** mulberry32: a small seeded PRNG, ported exactly in GameReplay.cs. */
 export function seededRng(seed: number): () => number {
@@ -133,6 +180,11 @@ export class KeepyUppyGame {
   private texts: FloatText[] = [];
   private wind = 0;
   private windTimer = 0;
+  private keeper: Keeper | null = null;
+  private keeperTimer = KEEPER_FIRST_DELAY;
+  private keeperExit: KeeperExit | null = null;
+  /** True when the run ended because the goalkeeper took the ball. */
+  private grabbed = false;
   private starTimer = 3;
   private cooldown = 0;
   private time = 0;
@@ -163,7 +215,7 @@ export class KeepyUppyGame {
     if (this.phase === "playing") return; // the world keeps its size until the ball drops
     this.w = Math.round(w);
     this.h = Math.round(h);
-    this.ball.r = Math.max(16, Math.min(28, this.h * 0.075));
+    this.ball.r = ballRadius(this.w, this.h);
     this.ball.x = this.w / 2;
     this.restBall();
   }
@@ -193,6 +245,10 @@ export class KeepyUppyGame {
     this.gusts = [];
     this.wind = 0;
     this.windTimer = 0;
+    this.keeper = null;
+    this.keeperTimer = KEEPER_FIRST_DELAY;
+    this.keeperExit = null;
+    this.grabbed = false;
     this.starTimer = 3;
     this.cooldown = 0;
     this.tick = 0;
@@ -288,7 +344,8 @@ export class KeepyUppyGame {
     if (this.phase === "playing") {
       this.tick += 1;
       b.vy += this.gravity * dt;
-      if (this.touches >= WIND_FROM_TOUCH) {
+      // One boss at a time: no wind while the goalkeeper is in play, until BOTH_BOSSES_FROM points.
+      if (this.touches >= WIND_FROM_TOUCH && (!this.keeper || this.score >= BOTH_BOSSES_FROM)) {
         this.windTimer -= dt;
         if (this.windTimer <= 0) {
           this.windTimer = 3 + this.rng() * 3;
@@ -318,14 +375,25 @@ export class KeepyUppyGame {
       }
 
       this.updateStars(dt);
+      const grabbed = this.updateKeeper(dt);
 
-      if (b.y + b.r >= this.floor) {
-        b.y = this.floor - b.r;
-        b.vy = -b.vy * 0.35;
+      if (grabbed || b.y + b.r >= this.floor) {
+        if (grabbed) {
+          const k = this.keeper!;
+          this.grabbed = true;
+          this.keeper = null;
+          this.keeperExit = { x: k.x, y: k.y, t: 0, carrying: true, dir: k.x < this.w / 2 ? -1 : 1, curse: "" };
+          b.vx = 0;
+          b.vy = 0;
+          this.addText(k.x, k.y - b.r * 2, "GRABBED!", "#f472b6");
+        } else {
+          b.y = this.floor - b.r;
+          b.vy = -b.vy * 0.35;
+          this.burst(b.x, this.floor, "#a3e635", 18);
+        }
         this.phase = "over";
         this.overAt = this.time;
         this.shake = 8;
-        this.burst(b.x, this.floor, "#a3e635", 18);
         this.stars = [];
         const s = this.runSession;
         this.onGameOver({
@@ -346,7 +414,13 @@ export class KeepyUppyGame {
       }
     } else {
       // Settle after a drop; on the start screen do a little idle bob.
-      if (this.phase === "over") {
+      if (this.phase === "over" && this.grabbed) {
+        // The ball goes wherever the goalkeeper carries it.
+        if (this.keeperExit) {
+          b.x = this.keeperExit.x;
+          b.y = this.keeperExit.y + b.r * 0.2;
+        }
+      } else if (this.phase === "over") {
         b.vy += this.gravity * dt;
         b.y += b.vy * dt;
         b.vx *= 1 - 2 * dt;
@@ -369,6 +443,7 @@ export class KeepyUppyGame {
     }
     this.particles = this.particles.filter((p) => p.life > 0);
     this.updateGusts(dt);
+    this.updateKeeperExit(dt);
     for (const t of this.texts) {
       t.life -= dt;
       t.y -= 40 * dt;
@@ -433,6 +508,67 @@ export class KeepyUppyGame {
     this.stars = this.stars.filter((s) => s.age < s.ttl);
   }
 
+  /**
+   * The goalkeeper: part of the replayed physics, so only the seeded rng and + - * / sqrt here.
+   * Returns true on the step he grabs the ball.
+   */
+  private updateKeeper(dt: number): boolean {
+    const b = this.ball;
+    if (!this.keeper) {
+      if (this.touches < KEEPER_FROM_TOUCH) return false;
+      this.keeperTimer -= dt;
+      if (this.keeperTimer > 0) return false;
+      this.keeperTimer = KEEPER_GAP_MIN + this.rng() * KEEPER_GAP_SPREAD;
+      const margin = b.r * 2;
+      this.keeper = { x: margin + this.rng() * (this.w - margin * 2), y: -b.r * 3, t: 0 };
+      // Below BOTH_BOSSES_FROM points the wind drops while he is in play; it picks up again with
+      // the next gust after he leaves.
+      if (this.score < BOTH_BOSSES_FROM) this.wind = 0;
+      this.keeperExit = null;
+      this.addText(this.w / 2, this.h * 0.4, "KEEPER! KEEP IT AWAY", "#f472b6");
+      return false;
+    }
+    const k = this.keeper;
+    k.t += dt;
+    if (k.t < KEEPER_ENTER) {
+      const fromY = -b.r * 3;
+      k.y = fromY + (this.h * 0.3 - fromY) * (k.t / KEEPER_ENTER);
+      return false;
+    }
+    if (k.t >= KEEPER_ENTER + KEEPER_CHASE) {
+      // Out of time: he swears and leaves.
+      const curse = CURSES[Math.floor(Math.random() * CURSES.length)];
+      this.keeperExit = { x: k.x, y: k.y, t: 0, carrying: false, dir: 0, curse };
+      this.keeper = null;
+      this.addText(this.w / 2, this.h * 0.4, "KEEPER BEATEN!", "#86efac");
+      return false;
+    }
+    const dx = b.x - k.x;
+    const dy = b.y - k.y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d > 0) {
+      const move = Math.min(this.h * KEEPER_SPEED * dt, d);
+      k.x += (dx / d) * move;
+      k.y += (dy / d) * move;
+    }
+    const ex = b.x - k.x;
+    const ey = b.y - k.y;
+    return Math.sqrt(ex * ex + ey * ey) < b.r * KEEPER_REACH;
+  }
+
+  /** The goalkeeper leaving: a pause to swear then up and away, or a run off the side with the ball. */
+  private updateKeeperExit(dt: number) {
+    const e = this.keeperExit;
+    if (!e) return;
+    e.t += dt;
+    if (e.carrying) {
+      if (e.t > 0.35) e.x += e.dir * this.h * 1.6 * dt;
+    } else if (e.t > 0.9) {
+      e.y -= this.h * 1.4 * dt;
+    }
+    if (e.y < -this.ball.r * 6 || e.x < -this.ball.r * 4 || e.x > this.w + this.ball.r * 4) this.keeperExit = null;
+  }
+
   private addText(x: number, y: number, text: string, color: string) {
     // Keep labels on the pitch when the ball is hugging a touchline.
     const margin = Math.min(70, this.w / 2);
@@ -474,7 +610,14 @@ export class KeepyUppyGame {
     this.drawGusts(ctx);
     for (const s of this.stars) this.drawStar(ctx, s);
     this.drawShadow(ctx);
-    this.drawBall(ctx);
+    if (this.keeperExit?.carrying) {
+      this.drawKeeper(ctx, this.keeperExit.x, this.keeperExit.y, false);
+      this.drawBall(ctx);
+    } else {
+      this.drawBall(ctx);
+      if (this.keeper) this.drawKeeper(ctx, this.keeper.x, this.keeper.y, this.keeper.t >= KEEPER_ENTER);
+      if (this.keeperExit) this.drawKeeper(ctx, this.keeperExit.x, this.keeperExit.y, false, this.keeperExit.curse);
+    }
 
     for (const p of this.particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.max);
@@ -504,9 +647,113 @@ export class KeepyUppyGame {
       this.drawOverlay(
         ctx,
         `${this.score} pts`,
-        `${this.touches} touches · best combo x${this.bestCombo}`,
+        this.grabbed
+          ? `Grabbed by the keeper · ${this.touches} touches`
+          : `${this.touches} touches · best combo x${this.bestCombo}`,
         "Tap anywhere to play again"
       );
+  }
+
+  /**
+   * A goalkeeper diving head first from the top: gloves at (x, y), reaching for the ball, with
+   * his body and legs above. A speech bubble shows his curse when he gives up.
+   */
+  private drawKeeper(ctx: CanvasRenderingContext2D, x: number, y: number, chasing: boolean, curse = "") {
+    const s = this.ball.r;
+    ctx.save();
+    ctx.lineCap = "round";
+    // legs (socks and boots at the top)
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = s * 0.34;
+    ctx.beginPath();
+    ctx.moveTo(x - s * 0.3, y - s * 2.5);
+    ctx.lineTo(x - s * 0.45, y - s * 3.5);
+    ctx.moveTo(x + s * 0.3, y - s * 2.5);
+    ctx.lineTo(x + s * 0.45, y - s * 3.5);
+    ctx.stroke();
+    ctx.fillStyle = "#f8fafc";
+    ctx.beginPath();
+    ctx.arc(x - s * 0.47, y - s * 3.6, s * 0.2, 0, Math.PI * 2);
+    ctx.arc(x + s * 0.47, y - s * 3.6, s * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    // jersey with the number 1
+    ctx.fillStyle = "#ec4899";
+    ctx.strokeStyle = "rgba(0,0,0,0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x - s * 0.6, y - s * 1.35);
+    ctx.lineTo(x + s * 0.6, y - s * 1.35);
+    ctx.lineTo(x + s * 0.5, y - s * 2.6);
+    ctx.lineTo(x - s * 0.5, y - s * 2.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `800 ${Math.round(s * 0.7)}px Outfit, system-ui, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("1", x, y - s * 2);
+    // arms reaching down to the gloves
+    ctx.strokeStyle = "#ec4899";
+    ctx.lineWidth = s * 0.3;
+    ctx.beginPath();
+    ctx.moveTo(x - s * 0.5, y - s * 1.45);
+    ctx.lineTo(x - s * 0.5, y - s * 0.2);
+    ctx.moveTo(x + s * 0.5, y - s * 1.45);
+    ctx.lineTo(x + s * 0.5, y - s * 0.2);
+    ctx.stroke();
+    // head between the arms
+    ctx.fillStyle = "#e0ac69";
+    ctx.beginPath();
+    ctx.arc(x, y - s * 0.9, s * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#3f2a1d";
+    ctx.beginPath();
+    ctx.arc(x, y - s * 1.0, s * 0.42, Math.PI, 0);
+    ctx.fill();
+    // eyes, with angry brows while he chases or swears
+    ctx.fillStyle = "#111827";
+    ctx.beginPath();
+    ctx.arc(x - s * 0.15, y - s * 0.78, s * 0.06, 0, Math.PI * 2);
+    ctx.arc(x + s * 0.15, y - s * 0.78, s * 0.06, 0, Math.PI * 2);
+    ctx.fill();
+    if (chasing || curse) {
+      ctx.strokeStyle = "#111827";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x - s * 0.27, y - s * 0.98);
+      ctx.lineTo(x - s * 0.06, y - s * 0.88);
+      ctx.moveTo(x + s * 0.27, y - s * 0.98);
+      ctx.lineTo(x + s * 0.06, y - s * 0.88);
+      ctx.stroke();
+    }
+    // gloves
+    ctx.fillStyle = "#f97316";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.5;
+    for (const gx of [x - s * 0.5, x + s * 0.5]) {
+      ctx.beginPath();
+      ctx.arc(gx, y, s * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    if (curse) {
+      const bx = Math.min(this.w - s * 1.8, Math.max(s * 1.8, x + s * 1.6));
+      const by = Math.max(s * 0.9, y - s * 1.6);
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.ellipse(bx, by, s * 1.5, s * 0.65, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(bx - s * 0.8, by + s * 0.4);
+      ctx.lineTo(x + s * 0.4, y - s * 1.1);
+      ctx.lineTo(bx - s * 0.3, by + s * 0.5);
+      ctx.fill();
+      ctx.fillStyle = "#dc2626";
+      ctx.font = `800 ${Math.round(s * 0.62)}px Outfit, system-ui, sans-serif`;
+      ctx.fillText(curse, bx, by + 1);
+    }
+    ctx.restore();
   }
 
   private drawPitch(ctx: CanvasRenderingContext2D) {

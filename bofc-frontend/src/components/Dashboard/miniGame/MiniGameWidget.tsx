@@ -447,7 +447,8 @@ const MiniGameWidget: React.FC = () => {
             <div className="mt-2 flex items-start gap-3">
               <p className="flex-1 text-theme-xs text-gray-400">
                 Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
-                builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches.
+                builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches. The wind gets stronger
+                every 50 points.
               </p>
               <button
                 type="button"

@@ -12,7 +12,10 @@ public sealed record GameRunClaim(
     int Touches,
     int BestCombo);
 
-public sealed record GameRunVerdict(ReplayOutcome? Outcome, string? RejectReason)
+/// <param name="ReviewReason">Set when the run is real but its touches look machine-like: it is
+/// saved for an admin to judge, never refused, because skilled players with long combos can look
+/// like this too.</param>
+public sealed record GameRunVerdict(ReplayOutcome? Outcome, string? RejectReason, string? ReviewReason = null)
 {
     public bool Accepted => RejectReason == null;
 }
@@ -26,9 +29,10 @@ public sealed record GameRunVerdict(ReplayOutcome? Outcome, string? RejectReason
 /// <item>it took at least as long in real time as the replay says, so it cannot be computed
 /// offline and posted at once;</item>
 /// <item>every tap came from a real pointer, not a script's dispatchEvent;</item>
-/// <item>the touches look human: not near-perfect aim every time, not the same timing or
-/// height every time. A bot that tracks the ball is precise and regular; people are not.</item>
 /// </list>
+/// A run that passes these but whose touches look machine-like (near-perfect aim every time, the
+/// same timing or height every time) is accepted but held for admin review, not refused: a good
+/// player on a long combo also aims well, and must not lose a real score.
 /// Pure: no clock or database, so it can be tested on its own.
 /// </summary>
 public static class GameRunVerifier
@@ -41,7 +45,7 @@ public static class GameRunVerifier
     /// <summary>Human checks only judge runs with at least this many touches.</summary>
     public const int HumanCheckFromTouches = 20;
     /// <summary>The share of PERFECT touches no person keeps up over a long run.</summary>
-    public const double MaxPerfectShare = 0.85;
+    public const double MaxPerfectShare = 0.95;
     /// <summary>Spread of where on the ball the taps land, in ball radii. People scatter.</summary>
     public const double MinAimSpread = 0.06;
     /// <summary>Spread of the ball's height at each touch, as a share of the pitch height.</summary>
@@ -86,8 +90,7 @@ public static class GameRunVerifier
         if (secondsSinceSessionStart + ClockSlackSeconds < playedSeconds)
             return Reject($"a {playedSeconds:0.0}s run was submitted {secondsSinceSessionStart:0.0}s after the session started");
 
-        var humanReason = LooksScripted(outcome.Hits);
-        return humanReason == null ? new GameRunVerdict(outcome, null) : Reject(humanReason);
+        return new GameRunVerdict(outcome, null, LooksScripted(outcome.Hits));
     }
 
     /// <summary>Null when the touches look like a person's; otherwise what gave the bot away.</summary>

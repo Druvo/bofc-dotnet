@@ -95,7 +95,9 @@ public class GameScoreService(
                 request.BestCombo ?? 0),
             (now - session.IssuedAt).TotalSeconds);
 
-        var outcome = verdict.Accepted ? "accepted" : $"rejected: {verdict.RejectReason}";
+        var outcome = !verdict.Accepted ? $"rejected: {verdict.RejectReason}"
+            : verdict.ReviewReason != null ? $"held for review: {verdict.ReviewReason}"
+            : "accepted";
         session.Outcome = outcome.Length > 300 ? outcome[..300] : outcome;
         if (!verdict.Accepted)
         {
@@ -114,7 +116,7 @@ public class GameScoreService(
             .Select(s => (int?)s.Score)
             .MaxAsync();
 
-        var needsReview = score > ReviewAboveScore;
+        var needsReview = score > ReviewAboveScore || verdict.ReviewReason != null;
         db.GameScores.Add(new GameScore
         {
             PlayerId = playerId,
@@ -125,7 +127,8 @@ public class GameScoreService(
         });
         await db.SaveChangesAsync();
         if (needsReview)
-            logger.LogInformation("Mini game run of {Score} by player {PlayerId} waits for admin review", score, playerId);
+            logger.LogInformation("Mini game run of {Score} by player {PlayerId} waits for admin review ({Reason})",
+                score, playerId, verdict.ReviewReason ?? "high score");
 
         var best = needsReview ? previousBest ?? 0 : Math.Max(previousBest ?? 0, score);
         return new SubmitGameScoreResponse

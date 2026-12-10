@@ -156,7 +156,7 @@ const PendingReviews: React.FC = () => {
   return (
     <div className="mb-3 rounded-lg border border-warning-200 bg-warning-50 p-2 dark:border-warning-500/30 dark:bg-warning-500/10">
       <p className="mb-1.5 px-1 text-theme-xs font-semibold text-warning-700 dark:text-warning-400">
-        {reviews.length} high {reviews.length === 1 ? "score waits" : "scores wait"} for your check
+        {reviews.length} {reviews.length === 1 ? "score waits" : "scores wait"} for your check
       </p>
       <ul className="max-h-40 space-y-1 overflow-y-auto">
         {reviews.map((r) => (
@@ -263,8 +263,8 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
         >
           {lastResult.pendingReview ? (
             <>
-              <FireOutlined /> <b>{lastResult.score}</b> pts! Scores this high show on the leaderboard after an admin
-              checks them.
+              <FireOutlined /> <b>{lastResult.score}</b> pts! This score shows on the leaderboard after an admin
+              checks it.
             </>
           ) : lastResult.isPersonalBest ? (
             <>
@@ -447,7 +447,8 @@ const MiniGameWidget: React.FC = () => {
             <div className="mt-2 flex items-start gap-3">
               <p className="flex-1 text-theme-xs text-gray-400">
                 Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
-                builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches.
+                builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches. The wind gets stronger
+                every 50 points.
               </p>
               <button
                 type="button"

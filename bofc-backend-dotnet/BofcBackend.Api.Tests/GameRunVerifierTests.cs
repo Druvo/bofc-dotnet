@@ -5,7 +5,8 @@ using BofcBackend.Api.Features.MiniGame;
 // engine (keepyUppyEngine.ts, driven headless by simulated players): "human" players aim
 // loosely and react at varied heights, "skilled" and "bot" players hit dead centre every time.
 // The server replay must score every one of them exactly as the browser did, accept the human
-// runs, and refuse the scripted ones.
+// runs outright, and hold the scripted ones for admin review (never refuse them: a skilled
+// person on a long combo can look the same).
 public static class GameRunVerifierTests
 {
     private sealed record FixtureTap(long T, double X, double Y);
@@ -51,16 +52,18 @@ public static class GameRunVerifierTests
             {
                 var v = GameRunVerifier.Verify(Claim(r), LongAfter);
                 if (!v.Accepted) throw new Exception($"human run {r.Width}x{r.Height} seed {r.Seed} rejected: {v.RejectReason}");
+                if (v.ReviewReason != null) throw new Exception($"human run {r.Width}x{r.Height} seed {r.Seed} held for review: {v.ReviewReason}");
             }
         }),
-        ("bot runs that hit dead centre every time are refused", async () =>
+        ("runs that hit dead centre every time are held for review, not refused", async () =>
         {
             var bots = Runs.Value.Where(r => r.Style != "human" && r.Touches >= GameRunVerifier.HumanCheckFromTouches).ToList();
             if (bots.Count < 10) throw new Exception($"expected long bot runs, got {bots.Count}");
             foreach (var r in bots)
             {
                 var v = GameRunVerifier.Verify(Claim(r), LongAfter);
-                if (v.Accepted) throw new Exception($"{r.Style} run {r.Width}x{r.Height} seed {r.Seed} ({r.Score} pts) was accepted");
+                if (!v.Accepted) throw new Exception($"{r.Style} run {r.Width}x{r.Height} seed {r.Seed} was refused: {v.RejectReason}");
+                if (v.ReviewReason == null) throw new Exception($"{r.Style} run {r.Width}x{r.Height} seed {r.Seed} ({r.Score} pts) was not held for review");
             }
         }),
         ("a posted score that the taps do not earn is refused", async () =>

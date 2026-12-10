@@ -32,6 +32,10 @@ public static class GameReplay
     private const int ComboCap = 10;
     private const int StarPoints = 5;
     private const int WindFromTouch = 20;
+    /// <summary>Each WindStepPoints points make new gusts WindStepGain stronger, up to WindMaxSteps steps.</summary>
+    private const int WindStepPoints = 50;
+    private const double WindStepGain = 0.2;
+    private const int WindMaxSteps = 10;
     private const int StarsFromTouch = 5;
     private const double KickCooldown = 0.12;
 
@@ -122,7 +126,8 @@ public static class GameReplay
                 if (_windTimer <= 0)
                 {
                     _windTimer = 3 + rng.Next() * 3;
-                    _wind = (rng.Next() - 0.5) * _h * 1.2;
+                    var windScale = 1 + WindStepGain * Math.Min(WindMaxSteps, Score / WindStepPoints);
+                    _wind = (rng.Next() - 0.5) * _h * 1.2 * windScale;
                 }
                 Vx += _wind * dt;
             }

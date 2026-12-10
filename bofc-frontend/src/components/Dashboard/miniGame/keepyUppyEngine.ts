@@ -7,7 +7,8 @@
 //
 // Scoring: +1 per touch. A touch near the middle of the ball is "perfect" and builds a combo;
 // each perfect touch adds the combo (capped) on top. Stars that drift in add +5 when the ball
-// passes through them. Gravity rises with every touch, and wind starts blowing after 20.
+// passes through them. Gravity rises with every touch, and wind starts blowing after 20. Each
+// 50 points makes new gusts 20% stronger, up to 3x.
 
 export type Phase = "idle" | "playing" | "over";
 
@@ -91,6 +92,10 @@ const DT = 1 / SIM_HZ;
 const COMBO_CAP = 10;
 const STAR_POINTS = 5;
 const WIND_FROM_TOUCH = 20;
+/** Each WIND_STEP_POINTS points make new gusts WIND_STEP_GAIN stronger, up to WIND_MAX_STEPS steps. */
+const WIND_STEP_POINTS = 50;
+const WIND_STEP_GAIN = 0.2;
+const WIND_MAX_STEPS = 10;
 const STARS_FROM_TOUCH = 5;
 const KICK_COOLDOWN = 0.12;
 
@@ -287,7 +292,8 @@ export class KeepyUppyGame {
         this.windTimer -= dt;
         if (this.windTimer <= 0) {
           this.windTimer = 3 + this.rng() * 3;
-          this.wind = (this.rng() - 0.5) * this.h * 1.2;
+          const windScale = 1 + WIND_STEP_GAIN * Math.min(WIND_MAX_STEPS, Math.floor(this.score / WIND_STEP_POINTS));
+          this.wind = (this.rng() - 0.5) * this.h * 1.2 * windScale;
           if (Math.abs(this.wind) > this.h * 0.2) {
             this.addText(this.w / 2, this.h * 0.24, this.wind > 0 ? "GUST →" : "← GUST", "#bae6fd");
           }

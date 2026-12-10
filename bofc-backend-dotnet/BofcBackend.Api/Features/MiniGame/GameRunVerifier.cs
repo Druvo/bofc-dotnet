@@ -65,7 +65,7 @@ public static class GameRunVerifier
             return Reject($"{claim.UntrustedTaps} taps were synthetic events");
 
         // At the first touch the ball is resting or doing its idle bob above the ground line.
-        var restY = GameReplay.Floor(claim.Height) - GameReplay.BallRadius(claim.Height);
+        var restY = GameReplay.Floor(claim.Height) - GameReplay.BallRadius(claim.Width, claim.Height);
         if (!double.IsFinite(claim.StartY) || claim.StartY < restY - claim.Height * 0.08 - 0.5 || claim.StartY > restY + 0.5)
             return Reject($"start height {claim.StartY} is not where the ball rests");
 

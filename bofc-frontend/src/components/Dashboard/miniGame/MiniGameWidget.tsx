@@ -448,7 +448,8 @@ const MiniGameWidget: React.FC = () => {
               <p className="flex-1 text-theme-xs text-gray-400">
                 Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
                 builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches. The wind gets stronger
-                every 50 points.
+                every 50 points. After 30 touches a goalkeeper dives in: keep the ball away from his gloves. From 400
+                points, wind and keeper come together.
               </p>
               <button
                 type="button"

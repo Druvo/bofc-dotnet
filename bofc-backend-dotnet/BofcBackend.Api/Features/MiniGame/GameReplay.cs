@@ -11,7 +11,7 @@ public sealed class ReplayOutcome
     public int Score { get; init; }
     public int Touches { get; init; }
     public int BestCombo { get; init; }
-    /// <summary>Ticks from the first touch until the ball hit the ground.</summary>
+    /// <summary>Ticks from the first touch until the ball hit the ground or the goalkeeper grabbed it.</summary>
     public long Ticks { get; init; }
     public List<ReplayHit> Hits { get; init; } = new();
     /// <summary>Null when the replay is a valid run; otherwise why it is not.</summary>
@@ -38,6 +38,21 @@ public static class GameReplay
     private const int WindMaxSteps = 10;
     private const int StarsFromTouch = 5;
     private const double KickCooldown = 0.12;
+    /// <summary>The goalkeeper joins in from this many touches, KeeperFirstDelay seconds later.</summary>
+    private const int KeeperFromTouch = 30;
+    private const double KeeperFirstDelay = 4;
+    /// <summary>Seconds between one goalkeeper leaving and the next arriving: GapMin + rng * GapSpread.</summary>
+    private const double KeeperGapMin = 10;
+    private const double KeeperGapSpread = 8;
+    /// <summary>Seconds he takes to drop in from the top (he cannot grab yet), then seconds he chases.</summary>
+    private const double KeeperEnter = 0.8;
+    private const double KeeperChase = 3.5;
+    /// <summary>Chase speed, in pitch heights per second.</summary>
+    private const double KeeperSpeed = 0.3;
+    /// <summary>He grabs the ball when his gloves come within this many ball radii of its centre.</summary>
+    private const double KeeperReach = 1.1;
+    /// <summary>From this score the wind keeps blowing while the goalkeeper is in play.</summary>
+    private const int BothBossesFrom = 400;
 
     /// <summary>mulberry32, bit for bit the same as seededRng in keepyUppyEngine.ts.</summary>
     public sealed class Rng(uint seed)
@@ -56,7 +71,13 @@ public static class GameReplay
         }
     }
 
-    public static double BallRadius(int height) => Math.Max(16, Math.Min(28, height * 0.075));
+    /// <summary>Ball radius limits, in pixels.</summary>
+    private const double BallMinR = 11, BallMaxR = 28;
+
+    /// <summary>Ball radius for a pitch size: scales with the tighter of its height or width, as
+    /// ballRadius in keepyUppyEngine.ts.</summary>
+    public static double BallRadius(int width, int height) =>
+        Math.Max(BallMinR, Math.Min(BallMaxR, Math.Min(height * 0.075, width * 0.036)));
 
     public static double Floor(int height) => height - 22;
 
@@ -65,17 +86,24 @@ public static class GameReplay
         public double X, Y, R, Ttl, Age;
     }
 
+    private sealed class Keeper
+    {
+        public double X, Y, T;
+    }
+
     private sealed class Sim(int width, int height, double startY, Rng rng)
     {
         private readonly double _w = width;
         private readonly double _h = height;
         private readonly double _floor = Floor(height);
-        public readonly double R = BallRadius(height);
+        public readonly double R = BallRadius(width, height);
         public double X = width / 2.0, Y = startY, Vx, Vy;
         public int Score, Touches, Combo, BestCombo;
         public bool Over;
         private double _wind, _windTimer, _starTimer = 3, _cooldown;
         private List<Star> _stars = new();
+        private Keeper? _keeper;
+        private double _keeperTimer = KeeperFirstDelay;
 
         private double Gravity => _h * (3.6 + Math.Min(Touches, 60) * 0.045);
 
@@ -120,7 +148,8 @@ public static class GameReplay
             _cooldown = Math.Max(0, _cooldown - dt);
 
             Vy += Gravity * dt;
-            if (Touches >= WindFromTouch)
+            // One boss at a time: no wind while the goalkeeper is in play, until BothBossesFrom points.
+            if (Touches >= WindFromTouch && (_keeper == null || Score >= BothBossesFrom))
             {
                 _windTimer -= dt;
                 if (_windTimer <= 0)
@@ -152,8 +181,50 @@ public static class GameReplay
             }
 
             UpdateStars(dt);
+            var grabbed = UpdateKeeper(dt);
 
-            if (Y + R >= _floor) Over = true;
+            if (grabbed || Y + R >= _floor) Over = true;
+        }
+
+        /// <summary>The goalkeeper, as in updateKeeper in keepyUppyEngine.ts. True on the step he grabs the ball.</summary>
+        private bool UpdateKeeper(double dt)
+        {
+            if (_keeper == null)
+            {
+                if (Touches < KeeperFromTouch) return false;
+                _keeperTimer -= dt;
+                if (_keeperTimer > 0) return false;
+                _keeperTimer = KeeperGapMin + rng.Next() * KeeperGapSpread;
+                var margin = R * 2;
+                _keeper = new Keeper { X = margin + rng.Next() * (_w - margin * 2), Y = -R * 3, T = 0 };
+                if (Score < BothBossesFrom) _wind = 0;
+                return false;
+            }
+            var k = _keeper;
+            k.T += dt;
+            if (k.T < KeeperEnter)
+            {
+                var fromY = -R * 3;
+                k.Y = fromY + (_h * 0.3 - fromY) * (k.T / KeeperEnter);
+                return false;
+            }
+            if (k.T >= KeeperEnter + KeeperChase)
+            {
+                _keeper = null;
+                return false;
+            }
+            var dx = X - k.X;
+            var dy = Y - k.Y;
+            var d = Math.Sqrt(dx * dx + dy * dy);
+            if (d > 0)
+            {
+                var move = Math.Min(_h * KeeperSpeed * dt, d);
+                k.X += dx / d * move;
+                k.Y += dy / d * move;
+            }
+            var ex = X - k.X;
+            var ey = Y - k.Y;
+            return Math.Sqrt(ex * ex + ey * ey) < R * KeeperReach;
         }
 
         private void UpdateStars(double dt)

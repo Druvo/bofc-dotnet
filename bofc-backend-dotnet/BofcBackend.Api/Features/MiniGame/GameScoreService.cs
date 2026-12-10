@@ -246,9 +246,19 @@ public class GameScoreService(
     }
 
     /// <summary>Admin moderation: removes every saved run of one player. Returns how many were removed.</summary>
+    /// <summary>Removes a player's runs but keeps their last recorded (approved) one, so they stay on
+    /// the board with the score they played most recently. Runs still waiting for review go too.</summary>
     public async Task<int> DeletePlayerScoresAsync(long playerId)
     {
-        var removed = await db.GameScores.Where(s => s.PlayerId == playerId).ExecuteDeleteAsync();
+        var keepId = await db.GameScores
+            .Where(s => s.PlayerId == playerId && s.Approved)
+            .OrderByDescending(s => s.CreatedDate)
+            .ThenByDescending(s => s.Id)
+            .Select(s => (long?)s.Id)
+            .FirstOrDefaultAsync();
+        var removed = await db.GameScores
+            .Where(s => s.PlayerId == playerId && s.Id != keepId)
+            .ExecuteDeleteAsync();
         logger.LogWarning("Admin {AdminId} removed {Count} mini game scores of player {PlayerId}",
             currentUser.GetPlayerId(), removed, playerId);
         return removed;

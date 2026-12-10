@@ -9,6 +9,8 @@ import {
   DeleteOutlined,
   CheckOutlined,
   CloseOutlined,
+  SoundOutlined,
+  MutedOutlined,
 } from "@ant-design/icons";
 import { selectUserId, selectUserRoles } from "../../../state/slices/loginInfoSlice";
 import {
@@ -26,6 +28,7 @@ import {
 import { toAbsolutePlayerPhotoUrl } from "../../../utils/playerPhotoUtils";
 import Avatar from "../../CommonAtoms/Avatar";
 import { KeepyUppyGame, RunResult } from "./keepyUppyEngine";
+import { isMuted, playGameOver, playKick, playStar, setMuted } from "./gameSounds";
 
 const COLLAPSED_KEY = "bofc.miniGame.collapsed";
 const MEDALS = ["#facc15", "#cbd5e1", "#d97706"];
@@ -78,19 +81,23 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
     if (!ctx) return;
 
     const game = new KeepyUppyGame(
-      (r) => onRunEndRef.current(r),
+      (r) => {
+        if (r.touches > 0) playGameOver();
+        onRunEndRef.current(r);
+      },
       () => {
         const s = sessionRef.current;
         sessionRef.current = null;
         return s ? { id: s.sessionId, seed: s.seed } : null;
       }
     );
+    game.onStar = playStar;
 
     const onPointerDown = (e: PointerEvent) => {
       e.preventDefault();
       if (!isRealUserEvent(e)) return;
       const rect = canvas.getBoundingClientRect();
-      game.tap(e.clientX - rect.left, e.clientY - rect.top);
+      if (game.tap(e.clientX - rect.left, e.clientY - rect.top)) playKick(game.combo > 0);
     };
     canvas.addEventListener("pointerdown", onPointerDown);
 
@@ -312,8 +319,8 @@ const Leaderboard: React.FC<{ lastResult: SubmitGameScoreResult | null }> = ({ l
                   </span>
                   {isAdmin && (
                     <Popconfirm
-                      title={`Remove all of ${e.playerName}'s scores?`}
-                      description="Every run they played is deleted. This cannot be undone."
+                      title={`Remove ${e.playerName}'s scores?`}
+                      description="Every run except their last recorded one is deleted. This cannot be undone."
                       okText="Remove"
                       okButtonProps={{ danger: true }}
                       onConfirm={() => deleteScores({ playerId: e.playerId })}
@@ -360,6 +367,11 @@ const MiniGameWidget: React.FC = () => {
   const [startSession] = useStartGameSessionMutation();
   const [session, setSession] = useState<GameSession | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [muted, setMutedState] = useState(isMuted);
+  const toggleMuted = () => {
+    setMuted(!muted);
+    setMutedState(!muted);
+  };
 
   const requestSession = useCallback(() => {
     setSession(null);
@@ -432,10 +444,21 @@ const MiniGameWidget: React.FC = () => {
                 {notice}
               </p>
             )}
-            <p className="mt-2 text-theme-xs text-gray-400">
-              Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
-              builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches.
-            </p>
+            <div className="mt-2 flex items-start gap-3">
+              <p className="flex-1 text-theme-xs text-gray-400">
+                Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
+                builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches.
+              </p>
+              <button
+                type="button"
+                onClick={toggleMuted}
+                className="shrink-0 rounded-md px-2 py-1 text-theme-xs text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/5"
+                aria-pressed={!muted}
+                title={muted ? "Turn sound on" : "Turn sound off"}
+              >
+                {muted ? <MutedOutlined /> : <SoundOutlined />} {muted ? "Sound off" : "Sound on"}
+              </button>
+            </div>
           </div>
           <div className="min-w-0 lg:col-span-4 lg:max-h-[360px]">
             <Leaderboard lastResult={lastResult} />

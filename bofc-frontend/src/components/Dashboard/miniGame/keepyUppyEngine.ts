@@ -39,6 +39,15 @@ interface Particle {
   size: number;
 }
 
+/** A streak of air that blows across the pitch, so the player can see the wind. Visual only. */
+interface Gust {
+  x: number;
+  y: number;
+  len: number;
+  speed: number;
+  alpha: number;
+}
+
 interface FloatText {
   x: number;
   y: number;
@@ -112,6 +121,10 @@ export class KeepyUppyGame {
   private ball: Ball = { x: 300, y: 150, vx: 0, vy: 0, r: 22, rot: 0 };
   private stars: Star[] = [];
   private particles: Particle[] = [];
+  private gusts: Gust[] = [];
+
+  /** Called when the ball picks up a star (for a sound). */
+  onStar?: () => void;
   private texts: FloatText[] = [];
   private wind = 0;
   private windTimer = 0;
@@ -172,6 +185,7 @@ export class KeepyUppyGame {
     this.combo = 0;
     this.bestCombo = 0;
     this.stars = [];
+    this.gusts = [];
     this.wind = 0;
     this.windTimer = 0;
     this.starTimer = 3;
@@ -274,6 +288,9 @@ export class KeepyUppyGame {
         if (this.windTimer <= 0) {
           this.windTimer = 3 + this.rng() * 3;
           this.wind = (this.rng() - 0.5) * this.h * 1.2;
+          if (Math.abs(this.wind) > this.h * 0.2) {
+            this.addText(this.w / 2, this.h * 0.24, this.wind > 0 ? "GUST →" : "← GUST", "#bae6fd");
+          }
         }
         b.vx += this.wind * dt;
       }
@@ -345,11 +362,38 @@ export class KeepyUppyGame {
       p.y += p.vy * dt;
     }
     this.particles = this.particles.filter((p) => p.life > 0);
+    this.updateGusts(dt);
     for (const t of this.texts) {
       t.life -= dt;
       t.y -= 40 * dt;
     }
     this.texts = this.texts.filter((t) => t.life > 0);
+  }
+
+  /** True while the wind is strong enough to show and to matter. */
+  private get windy(): boolean {
+    return this.phase === "playing" && this.touches >= WIND_FROM_TOUCH && Math.abs(this.wind) > this.h * 0.05;
+  }
+
+  /** Streaks of air across the pitch: more, longer and faster the stronger the wind. Visual only
+   * (Math.random), so it does not touch the replayed physics. */
+  private updateGusts(dt: number) {
+    if (this.windy) {
+      const dir = Math.sign(this.wind);
+      const strength = Math.min(1, Math.abs(this.wind) / (this.h * 0.6));
+      if (Math.random() < 0.06 + strength * 0.22) {
+        const len = 30 + strength * 70 + Math.random() * 40;
+        this.gusts.push({
+          x: dir > 0 ? -len : this.w + len,
+          y: Math.random() * (this.floor - 8),
+          len,
+          speed: dir * (260 + Math.abs(this.wind) * 1.6 + Math.random() * 120),
+          alpha: 0.18 + strength * 0.3 + Math.random() * 0.12,
+        });
+      }
+    }
+    for (const g of this.gusts) g.x += g.speed * dt;
+    this.gusts = this.gusts.filter((g) => g.x > -g.len * 2 && g.x < this.w + g.len * 2);
   }
 
   private updateStars(dt: number) {
@@ -375,6 +419,7 @@ export class KeepyUppyGame {
       if (Math.sqrt(dx * dx + dy * dy) < s.r + b.r) {
         s.age = s.ttl;
         this.score += STAR_POINTS;
+        this.onStar?.();
         this.addText(s.x, s.y - 14, `+${STAR_POINTS} STAR`, "#fde047");
         this.burst(s.x, s.y, "#fde047", 20);
       }
@@ -420,6 +465,7 @@ export class KeepyUppyGame {
     if (this.shake > 0) ctx.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
 
     this.drawPitch(ctx);
+    this.drawGusts(ctx);
     for (const s of this.stars) this.drawStar(ctx, s);
     this.drawShadow(ctx);
     this.drawBall(ctx);
@@ -486,18 +532,61 @@ export class KeepyUppyGame {
     ctx.fillStyle = "rgba(255,255,255,0.85)";
     ctx.fillRect(0, this.floor, w, 3);
 
-    if (this.phase === "playing" && this.touches >= WIND_FROM_TOUCH && Math.abs(this.wind) > h * 0.05) {
-      const dir = Math.sign(this.wind);
-      const strength = Math.min(1, Math.abs(this.wind) / (h * 0.6));
-      ctx.save();
-      ctx.globalAlpha = 0.75;
-      ctx.fillStyle = "#e0f2fe";
-      ctx.font = "600 12px Outfit, system-ui, sans-serif";
-      ctx.textAlign = "right";
-      const label = `WIND ${dir > 0 ? "→".repeat(1 + Math.round(strength * 2)) : "←".repeat(1 + Math.round(strength * 2))}`;
-      ctx.fillText(label, w - 12, h - 6);
-      ctx.restore();
+    if (this.windy) this.drawWindGauge(ctx);
+  }
+
+  /** Each gust is a thin line with a fading tail, pointing the way the wind blows. */
+  private drawGusts(ctx: CanvasRenderingContext2D) {
+    if (this.gusts.length === 0) return;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineWidth = 2;
+    for (const g of this.gusts) {
+      const tail = g.x - Math.sign(g.speed) * g.len;
+      const grad = ctx.createLinearGradient(tail, g.y, g.x, g.y);
+      grad.addColorStop(0, "rgba(224,242,254,0)");
+      grad.addColorStop(1, `rgba(224,242,254,${g.alpha})`);
+      ctx.strokeStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(tail, g.y);
+      ctx.lineTo(g.x, g.y);
+      ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  /** Top-centre badge: wind direction as arrows and strength as a bar. */
+  private drawWindGauge(ctx: CanvasRenderingContext2D) {
+    const dir = Math.sign(this.wind);
+    const strength = Math.min(1, Math.abs(this.wind) / (this.h * 0.6));
+    const arrows = (dir > 0 ? "➜" : "⬅").repeat(1 + Math.round(strength * 2));
+    const cx = this.w / 2;
+    const bw = 132;
+    const bh = 34;
+    ctx.save();
+    ctx.fillStyle = "rgba(8, 47, 73, 0.6)";
+    const x0 = cx - bw / 2;
+    const rr = 10;
+    ctx.beginPath();
+    ctx.moveTo(x0 + rr, 8);
+    ctx.arcTo(x0 + bw, 8, x0 + bw, 8 + bh, rr);
+    ctx.arcTo(x0 + bw, 8 + bh, x0, 8 + bh, rr);
+    ctx.arcTo(x0, 8 + bh, x0, 8, rr);
+    ctx.arcTo(x0, 8, x0 + bw, 8, rr);
+    ctx.closePath();
+    ctx.fill();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#e0f2fe";
+    ctx.font = "800 13px Outfit, system-ui, sans-serif";
+    ctx.fillText(`WIND ${arrows}`, cx, 25);
+    // strength bar, filled from the side the wind blows from
+    const barW = bw - 24;
+    ctx.fillStyle = "rgba(224,242,254,0.25)";
+    ctx.fillRect(cx - barW / 2, 32, barW, 4);
+    ctx.fillStyle = strength > 0.66 ? "#f87171" : strength > 0.33 ? "#facc15" : "#7dd3fc";
+    const fill = barW * Math.max(0.08, strength);
+    ctx.fillRect(dir > 0 ? cx - barW / 2 : cx + barW / 2 - fill, 32, fill, 4);
+    ctx.restore();
   }
 
   private drawShadow(ctx: CanvasRenderingContext2D) {

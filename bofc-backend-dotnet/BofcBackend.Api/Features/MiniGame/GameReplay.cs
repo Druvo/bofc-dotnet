@@ -53,6 +53,19 @@ public static class GameReplay
     private const double KeeperReach = 1.1;
     /// <summary>From this score the wind keeps blowing while the goalkeeper is in play.</summary>
     private const int BothBossesFrom = 400;
+    /// <summary>The script item appears from this many touches, ScriptFirstDelay seconds later.</summary>
+    private const int ScriptFromTouch = 15;
+    private const double ScriptFirstDelay = 6;
+    /// <summary>Seconds between one script item going and the next: GapMin + rng * GapSpread.</summary>
+    private const double ScriptGapMin = 14;
+    private const double ScriptGapSpread = 10;
+    /// <summary>Seconds a script item stays if nobody hits it.</summary>
+    private const double ScriptTtl = 7;
+    /// <summary>It jumps away when the ball comes within this many (its radius + ball radius).</summary>
+    private const double ScriptShy = 3;
+    private const double ScriptJumpCooldown = 0.5;
+    /// <summary>The autopilot kicks the ball when it falls below this share of the pitch height.</summary>
+    private const double AutoKickBelow = 0.55;
 
     /// <summary>mulberry32, bit for bit the same as seededRng in keepyUppyEngine.ts.</summary>
     public sealed class Rng(uint seed)
@@ -86,6 +99,12 @@ public static class GameReplay
         public double X, Y, R, Ttl, Age;
     }
 
+    private sealed class ScriptItem
+    {
+        public double X, Y, R, Age, JumpCooldown;
+        public int JumpsLeft;
+    }
+
     private sealed class Keeper
     {
         public double X, Y, T;
@@ -104,6 +123,10 @@ public static class GameReplay
         private List<Star> _stars = new();
         private Keeper? _keeper;
         private double _keeperTimer = KeeperFirstDelay;
+        private ScriptItem? _script;
+        private double _scriptTimer = ScriptFirstDelay;
+        /// <summary>Touches the autopilot still makes by itself; while above 0, taps do nothing.</summary>
+        private int _autoKicks;
 
         private double Gravity => _h * (3.6 + Math.Min(Touches, 60) * 0.045);
 
@@ -116,11 +139,19 @@ public static class GameReplay
 
         public ReplayHit? Kick(long tick, double x, double y)
         {
-            if (!Reaches(x, y)) return null;
+            // While the script runs the game plays itself; the browser does not log taps then.
+            if (_autoKicks > 0 || !Reaches(x, y)) return null;
 
             var offset = Math.Max(-1.5, Math.Min(1.5, (x - X) / R));
+            var hit = new ReplayHit(tick, (x - X) / R, (y - Y) / R, (_floor - (Y + R)) / _h, Math.Abs(offset) < 0.35);
+            ApplyKick(offset);
+            return hit;
+        }
+
+        /// <summary>A kick with the given offset from the ball's centre, in ball radii; shared by taps and the autopilot.</summary>
+        private void ApplyKick(double offset)
+        {
             var perfect = Math.Abs(offset) < 0.35;
-            var hit = new ReplayHit(tick, (x - X) / R, (y - Y) / R, (_floor - (Y + R)) / _h, perfect);
 
             Vy = -Math.Sqrt(2 * Gravity * _h * (0.5 + rng.Next() * 0.12));
             Vx = Vx * 0.25 - offset * _h * 1.3 + (rng.Next() - 0.5) * _h * 0.15;
@@ -139,7 +170,55 @@ public static class GameReplay
                 Combo = 0;
             }
             Score += points;
-            return hit;
+        }
+
+        /// <summary>The autopilot, as autoKick in keepyUppyEngine.ts. Its kicks are not hits: the
+        /// verifier's human checks judge only the player's own touches.</summary>
+        private void AutoKick()
+        {
+            if (_autoKicks <= 0 || Vy <= 0 || Y <= _h * AutoKickBelow || _cooldown > 0) return;
+            var half = _w / 2;
+            ApplyKick((X - half) / half * 0.3);
+            _autoKicks -= 1;
+        }
+
+        /// <summary>The script item, as updateScriptItem in keepyUppyEngine.ts.</summary>
+        private void UpdateScriptItem(double dt)
+        {
+            if (_script == null)
+            {
+                if (Touches < ScriptFromTouch || _keeper != null || _autoKicks > 0) return;
+                _scriptTimer -= dt;
+                if (_scriptTimer > 0) return;
+                _scriptTimer = ScriptGapMin + rng.Next() * ScriptGapSpread;
+                var r = R;
+                var x = r * 2 + rng.Next() * (_w - r * 4);
+                var y = _h * 0.22 + rng.Next() * _h * 0.3;
+                var jumpsLeft = 2 + (int)Math.Floor(rng.Next() * 3);
+                _script = new ScriptItem { X = x, Y = y, R = r, JumpsLeft = jumpsLeft };
+                return;
+            }
+            var it = _script;
+            it.Age += dt;
+            it.JumpCooldown = Math.Max(0, it.JumpCooldown - dt);
+            var dx = it.X - X;
+            var dy = it.Y - Y;
+            var d = Math.Sqrt(dx * dx + dy * dy);
+            if (d < it.R + R)
+            {
+                _autoKicks = 5 + (int)Math.Floor(rng.Next() * 4);
+                _script = null;
+                return;
+            }
+            if (it.JumpsLeft > 0 && it.JumpCooldown <= 0 && d < (it.R + R) * ScriptShy)
+            {
+                it.X = it.R * 2 + rng.Next() * (_w - it.R * 4);
+                it.Y = _h * 0.22 + rng.Next() * _h * 0.3;
+                it.JumpsLeft -= 1;
+                it.JumpCooldown = ScriptJumpCooldown;
+                return;
+            }
+            if (it.Age >= ScriptTtl) _script = null;
         }
 
         public void Step()
@@ -181,6 +260,8 @@ public static class GameReplay
             }
 
             UpdateStars(dt);
+            UpdateScriptItem(dt);
+            AutoKick();
             var grabbed = UpdateKeeper(dt);
 
             if (grabbed || Y + R >= _floor) Over = true;
@@ -191,7 +272,7 @@ public static class GameReplay
         {
             if (_keeper == null)
             {
-                if (Touches < KeeperFromTouch) return false;
+                if (Touches < KeeperFromTouch || _autoKicks > 0) return false;
                 _keeperTimer -= dt;
                 if (_keeperTimer > 0) return false;
                 _keeperTimer = KeeperGapMin + rng.Next() * KeeperGapSpread;

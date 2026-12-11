@@ -79,6 +79,14 @@ export function playStar() {
   tone(ac, "triangle", 1319, 1319, now + 0.07, 0.14, 0.15);
 }
 
+/** The script item is hit: a quick rising computer chirp. */
+export function playScript() {
+  const ac = audio();
+  if (!ac) return;
+  const now = ac.currentTime;
+  [523, 784, 1047, 1568].forEach((f, i) => tone(ac, "square", f, f, now + i * 0.06, 0.07, 0.08));
+}
+
 /** The ball hits the ground: a falling "wah-wah-wah-waaah". */
 export function playGameOver() {
   const ac = audio();

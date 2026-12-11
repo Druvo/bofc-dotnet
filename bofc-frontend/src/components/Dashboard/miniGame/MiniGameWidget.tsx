@@ -28,7 +28,19 @@ import {
 import { toAbsolutePlayerPhotoUrl } from "../../../utils/playerPhotoUtils";
 import Avatar from "../../CommonAtoms/Avatar";
 import { KeepyUppyGame, RunResult } from "./keepyUppyEngine";
-import { isMuted, playGameOver, playKick, playStar, setMuted } from "./gameSounds";
+import { isMuted, playGameOver, playKick, playScript, playStar, setMuted } from "./gameSounds";
+import { devtoolsLookOpen } from "../../../utils/devtoolsGuard";
+import scriptFace1 from "./faces/script-face-1.png";
+import scriptFace2 from "./faces/script-face-2.png";
+
+/** Loads the pictures shown on the script items. */
+function loadFaces(): HTMLImageElement[] {
+  return [scriptFace1, scriptFace2].map((src) => {
+    const img = new Image();
+    img.src = src;
+    return img;
+  });
+}
 
 const COLLAPSED_KEY = "bofc.miniGame.collapsed";
 const MEDALS = ["#facc15", "#cbd5e1", "#d97706"];
@@ -92,6 +104,10 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
       }
     );
     game.onStar = playStar;
+    game.onScript = playScript;
+    game.setFaces(loadFaces());
+    game.setLocked(devtoolsLookOpen());
+    const devtoolsTimer = window.setInterval(() => game.setLocked(devtoolsLookOpen()), 500);
 
     const onPointerDown = (e: PointerEvent) => {
       e.preventDefault();
@@ -100,6 +116,9 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
       if (game.tap(e.clientX - rect.left, e.clientY - rect.top)) playKick(game.combo > 0);
     };
     canvas.addEventListener("pointerdown", onPointerDown);
+    // No right-click menu on the pitch ("Inspect" is one click away there).
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    canvas.addEventListener("contextmenu", onContextMenu);
 
     const fit = () => {
       const width = wrap.clientWidth;
@@ -129,7 +148,9 @@ const GameCanvas: React.FC<{ best: number; session: GameSession | null; onRunEnd
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      window.clearInterval(devtoolsTimer);
       canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("contextmenu", onContextMenu);
     };
   }, []);
 
@@ -449,7 +470,8 @@ const MiniGameWidget: React.FC = () => {
                 Tap the ball to kick it. Where you hit it decides where it goes: dead centre is a PERFECT touch and
                 builds a combo. Grab stars for +5. It gets faster, and windy after 20 touches. The wind gets stronger
                 every 50 points. After 30 touches a goalkeeper dives in: keep the ball away from his gloves. From 400
-                points, wind and keeper come together.
+                points, wind and keeper come together. Catch a jumping face to turn on SCRIPTS RUN: the game plays
+                itself for 5 to 8 touches.
               </p>
               <button
                 type="button"

@@ -11,6 +11,9 @@
 // 50 points makes new gusts 20% stronger, up to 3x. From 30 touches a goalkeeper sometimes dives
 // in from the top and chases the ball: if he grabs it the run is over, and if he runs out of
 // time he swears and leaves. The wind drops while he is in play, until 400 points.
+// From 15 touches a round "script" face sometimes pops up and jumps away when the ball comes
+// near. Hit it and "SCRIPTS RUN ENABLED": the game kicks the ball by itself for 5 to 8 touches,
+// then hands control back. Taps do nothing while the script runs.
 
 export type Phase = "idle" | "playing" | "over";
 
@@ -49,6 +52,21 @@ interface Gust {
   len: number;
   speed: number;
   alpha: number;
+}
+
+/** The round face that turns on the autopilot. Part of the replayed physics, except the visual fields. */
+interface ScriptItem {
+  x: number;
+  y: number;
+  r: number;
+  age: number;
+  jumpsLeft: number;
+  jumpCooldown: number;
+  /** Visual only: which face to show, and where it jumped from, for the jump animation. */
+  face: number;
+  fromX: number;
+  fromY: number;
+  jumpAnim: number;
 }
 
 /** The goalkeeper while he is in play. Part of the replayed physics. */
@@ -136,6 +154,19 @@ const KEEPER_SPEED = 0.3;
 const KEEPER_REACH = 1.1;
 /** From this score the wind keeps blowing while the goalkeeper is in play. */
 const BOTH_BOSSES_FROM = 400;
+/** The script item appears from this many touches, SCRIPT_FIRST_DELAY seconds later. */
+const SCRIPT_FROM_TOUCH = 15;
+const SCRIPT_FIRST_DELAY = 6;
+/** Seconds between one script item going and the next: GAP_MIN + rng * GAP_SPREAD. */
+const SCRIPT_GAP_MIN = 14;
+const SCRIPT_GAP_SPREAD = 10;
+/** Seconds a script item stays if nobody hits it. */
+const SCRIPT_TTL = 7;
+/** It jumps away when the ball comes within this many (its radius + ball radius). */
+const SCRIPT_SHY = 3;
+const SCRIPT_JUMP_COOLDOWN = 0.5;
+/** The autopilot kicks the ball when it falls below this share of the pitch height. */
+const AUTO_KICK_BELOW = 0.55;
 const CURSES = ["#@$%!", "&%#@!!", "@#!*%?!", "$#@&!"];
 
 /**
@@ -177,12 +208,22 @@ export class KeepyUppyGame {
 
   /** Called when the ball picks up a star (for a sound). */
   onStar?: () => void;
+  /** Called when the ball hits a script item and the autopilot starts (for a sound). */
+  onScript?: () => void;
   private texts: FloatText[] = [];
   private wind = 0;
   private windTimer = 0;
   private keeper: Keeper | null = null;
   private keeperTimer = KEEPER_FIRST_DELAY;
   private keeperExit: KeeperExit | null = null;
+  private scriptItem: ScriptItem | null = null;
+  private scriptTimer = SCRIPT_FIRST_DELAY;
+  /** Touches the autopilot still makes by itself; while above 0, taps do nothing. */
+  private autoKicks = 0;
+  /** Visual only: the faces shown on script items. */
+  private faces: HTMLImageElement[] = [];
+  /** True while the developer tools look open: taps do nothing (see utils/devtoolsGuard). */
+  private locked = false;
   /** True when the run ended because the goalkeeper took the ball. */
   private grabbed = false;
   private starTimer = 3;
@@ -234,6 +275,16 @@ export class KeepyUppyGame {
     this.ball.vx = 0;
   }
 
+  /** Lock or unlock the game; while locked, taps do nothing. */
+  setLocked(locked: boolean) {
+    this.locked = locked;
+  }
+
+  /** Pictures for the script items (visual only). */
+  setFaces(faces: HTMLImageElement[]) {
+    this.faces = faces;
+  }
+
   /** Back to the start screen, ball resting mid-pitch. */
   reset() {
     this.phase = "idle";
@@ -248,6 +299,9 @@ export class KeepyUppyGame {
     this.keeper = null;
     this.keeperTimer = KEEPER_FIRST_DELAY;
     this.keeperExit = null;
+    this.scriptItem = null;
+    this.scriptTimer = SCRIPT_FIRST_DELAY;
+    this.autoKicks = 0;
     this.grabbed = false;
     this.starTimer = 3;
     this.cooldown = 0;
@@ -267,6 +321,9 @@ export class KeepyUppyGame {
       if (this.time - this.overAt > 0.7) this.reset();
       return false;
     }
+    if (this.locked) return false;
+    // While the script runs the game plays itself: taps do nothing and are not logged.
+    if (this.phase === "playing" && this.autoKicks > 0) return false;
     const x = (cssX * this.w) / this.viewW;
     const y = (cssY * this.h) / this.viewH;
     const b = this.ball;
@@ -299,7 +356,13 @@ export class KeepyUppyGame {
     if (!this.reaches(x, y)) return false;
 
     // Where on the ball you hit decides the sideways push: tap left of centre, ball goes right.
-    const offset = Math.max(-1.5, Math.min(1.5, (x - b.x) / b.r));
+    this.applyKick(Math.max(-1.5, Math.min(1.5, (x - b.x) / b.r)));
+    return true;
+  }
+
+  /** A kick with the given offset from the ball's centre, in ball radii; shared by taps and the autopilot. */
+  private applyKick(offset: number) {
+    const b = this.ball;
     const perfect = Math.abs(offset) < 0.35;
 
     b.vy = -Math.sqrt(2 * this.gravity * this.h * (0.5 + this.rng() * 0.12));
@@ -321,7 +384,16 @@ export class KeepyUppyGame {
 
     this.burst(b.x, b.y + b.r * 0.6, perfect ? "#facc15" : "#ffffff", perfect ? 16 : 8);
     if (this.touches % 10 === 0) this.addText(this.w / 2, this.h * 0.32, `${this.touches} TOUCHES!`, "#86efac");
-    return true;
+  }
+
+  /** The autopilot: kicks the falling ball near its centre, steering it back to the middle. */
+  private autoKick() {
+    const b = this.ball;
+    if (this.autoKicks <= 0 || b.vy <= 0 || b.y <= this.h * AUTO_KICK_BELOW || this.cooldown > 0) return;
+    const half = this.w / 2;
+    this.applyKick(((b.x - half) / half) * 0.3);
+    this.autoKicks -= 1;
+    if (this.autoKicks === 0) this.addText(this.w / 2, this.h * 0.4, "SCRIPT ENDED - YOUR TURN", "#67e8f9");
   }
 
   /** Advance by real elapsed seconds, in fixed steps so the run can be replayed exactly. */
@@ -375,6 +447,8 @@ export class KeepyUppyGame {
       }
 
       this.updateStars(dt);
+      this.updateScriptItem(dt);
+      this.autoKick();
       const grabbed = this.updateKeeper(dt);
 
       if (grabbed || b.y + b.r >= this.floor) {
@@ -515,7 +589,7 @@ export class KeepyUppyGame {
   private updateKeeper(dt: number): boolean {
     const b = this.ball;
     if (!this.keeper) {
-      if (this.touches < KEEPER_FROM_TOUCH) return false;
+      if (this.touches < KEEPER_FROM_TOUCH || this.autoKicks > 0) return false;
       this.keeperTimer -= dt;
       if (this.keeperTimer > 0) return false;
       this.keeperTimer = KEEPER_GAP_MIN + this.rng() * KEEPER_GAP_SPREAD;
@@ -554,6 +628,54 @@ export class KeepyUppyGame {
     const ex = b.x - k.x;
     const ey = b.y - k.y;
     return Math.sqrt(ex * ex + ey * ey) < b.r * KEEPER_REACH;
+  }
+
+  /**
+   * The script item: part of the replayed physics, so only the seeded rng and + - * / sqrt here.
+   * It does not come while the goalkeeper or the autopilot is in play.
+   */
+  private updateScriptItem(dt: number) {
+    const b = this.ball;
+    if (!this.scriptItem) {
+      if (this.touches < SCRIPT_FROM_TOUCH || this.keeper || this.autoKicks > 0) return;
+      this.scriptTimer -= dt;
+      if (this.scriptTimer > 0) return;
+      this.scriptTimer = SCRIPT_GAP_MIN + this.rng() * SCRIPT_GAP_SPREAD;
+      const r = b.r;
+      const x = r * 2 + this.rng() * (this.w - r * 4);
+      const y = this.h * 0.22 + this.rng() * this.h * 0.3;
+      const jumpsLeft = 2 + Math.floor(this.rng() * 3);
+      const face = Math.floor(Math.random() * Math.max(1, this.faces.length));
+      this.scriptItem = { x, y, r, age: 0, jumpsLeft, jumpCooldown: 0, face, fromX: x, fromY: y, jumpAnim: 1 };
+      return;
+    }
+    const it = this.scriptItem;
+    it.age += dt;
+    it.jumpCooldown = Math.max(0, it.jumpCooldown - dt);
+    it.jumpAnim = Math.min(1, it.jumpAnim + dt * 5);
+    const dx = it.x - b.x;
+    const dy = it.y - b.y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d < it.r + b.r) {
+      this.autoKicks = 5 + Math.floor(this.rng() * 4);
+      this.scriptItem = null;
+      this.onScript?.();
+      this.burst(it.x, it.y, "#22d3ee", 26);
+      this.addText(this.w / 2, this.h * 0.4, "SCRIPTS RUN ENABLED", "#22d3ee");
+      return;
+    }
+    if (it.jumpsLeft > 0 && it.jumpCooldown <= 0 && d < (it.r + b.r) * SCRIPT_SHY) {
+      // Jump away to a new spot before the ball gets there.
+      it.fromX = it.x;
+      it.fromY = it.y;
+      it.jumpAnim = 0;
+      it.x = it.r * 2 + this.rng() * (this.w - it.r * 4);
+      it.y = this.h * 0.22 + this.rng() * this.h * 0.3;
+      it.jumpsLeft -= 1;
+      it.jumpCooldown = SCRIPT_JUMP_COOLDOWN;
+      return;
+    }
+    if (it.age >= SCRIPT_TTL) this.scriptItem = null;
   }
 
   /** The goalkeeper leaving: a pause to swear then up and away, or a run off the side with the ball. */
@@ -609,7 +731,9 @@ export class KeepyUppyGame {
     this.drawPitch(ctx);
     this.drawGusts(ctx);
     for (const s of this.stars) this.drawStar(ctx, s);
+    if (this.scriptItem) this.drawScriptItem(ctx, this.scriptItem);
     this.drawShadow(ctx);
+    if (this.phase === "playing" && this.autoKicks > 0) this.drawScriptAura(ctx);
     if (this.keeperExit?.carrying) {
       this.drawKeeper(ctx, this.keeperExit.x, this.keeperExit.y, false);
       this.drawBall(ctx);
@@ -642,6 +766,9 @@ export class KeepyUppyGame {
     ctx.restore();
 
     this.drawHud(ctx, best);
+    if (this.phase === "playing" && this.autoKicks > 0) this.drawScriptBanner(ctx);
+    if (this.locked)
+      this.drawOverlay(ctx, "Developer tools are open", "Close them to play.", "The game is locked while they are open");
     if (this.phase === "idle") this.drawOverlay(ctx, "Keepy-Uppy", "Tap the ball to kick it up. Don't let it drop!", "Hit dead centre for PERFECT combos");
     if (this.phase === "over")
       this.drawOverlay(
@@ -901,6 +1028,91 @@ export class KeepyUppyGame {
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  /** A round face with a glowing cyan ring and a "</>" badge; slides to its new spot after a jump. */
+  private drawScriptItem(ctx: CanvasRenderingContext2D, it: ScriptItem) {
+    const t = it.jumpAnim;
+    const ease = 1 - (1 - t) * (1 - t);
+    const x = it.fromX + (it.x - it.fromX) * ease;
+    // a little hop while it moves
+    const y = it.fromY + (it.y - it.fromY) * ease - Math.sin(t * Math.PI) * it.r * 1.2;
+    const pulse = 1 + Math.sin(this.time * 6) * 0.06;
+    const r = it.r * pulse;
+    const fading = it.age > SCRIPT_TTL - 1 ? Math.max(0.2, SCRIPT_TTL - it.age) : 1;
+    ctx.save();
+    ctx.globalAlpha = fading;
+    ctx.shadowColor = "#22d3ee";
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = "#0e7490";
+    ctx.beginPath();
+    ctx.arc(x, y, r + 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.clip();
+    const img = this.faces[it.face];
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, x - r, y - r, r * 2, r * 2);
+    } else {
+      ctx.fillStyle = "#164e63";
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    ctx.restore();
+    ctx.strokeStyle = "#67e8f9";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, r + 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+    // "</>" badge
+    const bx = x + r * 0.72;
+    const by = y + r * 0.72;
+    ctx.fillStyle = "#0f172a";
+    ctx.beginPath();
+    ctx.arc(bx, by, r * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#67e8f9";
+    ctx.font = `800 ${Math.max(8, Math.round(r * 0.42))}px ui-monospace, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("</>", bx, by + 0.5);
+    ctx.restore();
+  }
+
+  /** A cyan ring around the ball while the autopilot plays it. */
+  private drawScriptAura(ctx: CanvasRenderingContext2D) {
+    const b = this.ball;
+    ctx.save();
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
+    ctx.lineDashOffset = -this.time * 40;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r + 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** Banner under the wind gauge while the autopilot runs. */
+  private drawScriptBanner(ctx: CanvasRenderingContext2D) {
+    const text = `AUTO · ${this.autoKicks} left`;
+    ctx.save();
+    ctx.font = "800 12px ui-monospace, monospace";
+    const w = ctx.measureText(text).width + 20;
+    const x = this.w / 2 - w / 2;
+    const y = this.h * 0.2;
+    ctx.fillStyle = "rgba(8, 47, 73, 0.85)";
+    ctx.fillRect(x, y, w, 22);
+    ctx.strokeStyle = "#22d3ee";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, 21);
+    ctx.fillStyle = "#67e8f9";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, this.w / 2, y + 11.5);
     ctx.restore();
   }
 

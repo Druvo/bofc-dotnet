@@ -8,6 +8,9 @@ import store from "./state/store";
 import { normalizeErrorMessage } from "./utils/normalizeErrorMessage";
 import { showErrorNotification } from "./utils/errorNotification";
 import * as serviceWorkerRegistration from "./serviceWorkerRegistration";
+import { installDevtoolsGuard } from "./utils/devtoolsGuard";
+
+installDevtoolsGuard();
 
 // Suppress harmless ResizeObserver error from ReactFlow
 // This is a known issue: https://github.com/xyflow/xyflow/issues/3457
